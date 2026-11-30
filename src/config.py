@@ -30,17 +30,25 @@ class NASAPowerConfig:
 
     The coordinates must match the location of the *sensor* dataset.  The
     Mendeley smart-irrigation dataset (doi:10.17632/cjb4vy4mzj.3) was
-    recorded on a strawberry field in Areguá, Central Department,
-    Paraguay — the country's principal strawberry-producing district.
-    Any other coordinate pair makes the meteorological covariates
-    physically unrelated to the soil-moisture record.
+    recorded on a strawberry production farm in **Itaguá**, Central
+    Department, Paraguay, as stated by the companion article (Orihuela et
+    al., J. Irrig. Drain. Eng., 2025, doi:10.1061/JIDEDH.IRENG-10124).
+    Earlier revisions of this repository named the neighbouring district
+    of Areguá and requested weather at (−25.31, −57.39).  Both points fall
+    in the same MERRA-2 grid cell: the POWER responses for the two
+    coordinate pairs were compared over 2022-07-11 → 2022-09-17 and are
+    identical in every parameter, so the correction changes the label,
+    not the data.  The exact field coordinates are not published; the
+    defaults are those of Itaguá town.
 
     Attributes
     ----------
     latitude : float
-        Site latitude (default: Areguá, Central, PY — 25.31 °S).
+        Site latitude (default: Itaguá, Central, PY — 25.38 °S).
     longitude : float
-        Site longitude (default: Areguá, Central, PY — 57.39 °W).
+        Site longitude (default: Itaguá, Central, PY — 57.35 °W).  The
+        site lies **east** of the 60 °W meridian, so local solar noon
+        falls before 16:00 UTC (at about 15.8 UTC).
     site_name : str
         Human-readable site label, propagated to the provenance file.
     country : str
@@ -48,7 +56,9 @@ class NASAPowerConfig:
     crop : str
         Crop grown at the site.
     parameters : list[str]
-        POWER parameter short-names.
+        POWER parameter short-names.  ``PRECTOTCORR`` (bias-corrected
+        precipitation, mm/h) is requested so that rain can be told apart
+        from irrigation when the moisture record is audited.
     community : str
         POWER community identifier (``"AG"`` for agroclimatology).
     temporal : str
@@ -56,20 +66,21 @@ class NASAPowerConfig:
     base_url : str
         Root URL of the POWER API.
     time_standard : str
-        Time standard passed to the API.  **Must be ``"UTC"``** to avoid
-        silent misalignment with the Mendeley dataset timestamps during
-        merge.  The POWER Hourly API defaults to Local Solar Time (LST)
-        which does NOT correspond to the clock-time convention of the
-        Mendeley sensors.
+        Time standard passed to the API.  **Must be ``"UTC"``**: the
+        sensor timestamps are UTC (see
+        :attr:`DataLoaderConfig.mendeley_utc_offset_hours`), and the POWER
+        Hourly API otherwise defaults to Local Solar Time (LST).
     """
 
-    latitude: float = -25.31
-    longitude: float = -57.39
-    site_name: str = "Areguá, Central Department, Paraguay"
+    latitude: float = -25.38
+    longitude: float = -57.35
+    site_name: str = "Itaguá, Central Department, Paraguay"
     country: str = "Paraguay"
     crop: str = "strawberry"
     parameters: list[str] = field(
-        default_factory=lambda: ["T2M", "RH2M", "WS2M", "ALLSKY_SFC_SW_DWN"],
+        default_factory=lambda: [
+            "T2M", "RH2M", "WS2M", "ALLSKY_SFC_SW_DWN", "PRECTOTCORR",
+        ],
     )
     community: str = "AG"
     temporal: str = "hourly"
@@ -102,30 +113,39 @@ class DataLoaderConfig:
         requests are made.  Essential for reviewer reproducibility in
         offline environments.
     mendeley_utc_offset_hours : float
-        UTC offset of the **wall clock** used by the Mendeley sensor
-        loggers, expressed the usual way (local = UTC + offset).
+        UTC offset of the clock in which the Mendeley timestamps are
+        written, expressed the usual way (local = UTC + offset), so that
+        ``utc = timestamp - offset``.
 
-        Paraguay observed ``-4`` (PYT, UTC−04:00) across the whole
-        observation window 2022-07-12 → 2022-09-16: Paraguayan daylight
-        saving time (PYST, UTC−03:00) runs from the first Sunday of
-        October to the fourth Sunday of March, so it does not overlap
-        the data.  Consequently local timestamps are converted to UTC by
-        **adding 4 hours** (``utc = local - offset``).
+        **0** — the dataset record states that the timestamps are
+        "expressed in UTC coordinates".  Earlier revisions of this
+        pipeline assumed Paraguayan wall-clock time (UTC−04:00) and added
+        four hours, which placed every sensor row four hours late
+        against the UTC weather series.  Two independent checks on the
+        sensor data agree with the documented convention: the moisture
+        response to rainfall and the sensor's diurnal temperature
+        artefact both line up with the UTC weather at a lag of 0 h, not
+        −4 h (see :mod:`src.time_alignment`).
     solar_peak_tolerance_hours : float
         Half-width of the acceptance window used by the post-merge
         diurnal sanity check on ``solar_radiation``.  The expected peak
-        hour is derived from *mendeley_utc_offset_hours*, never
-        hard-coded.
+        hour is local solar noon in UTC, ``12 − longitude / 15``
+        (15.8 UTC for Itaguá, 57.35 °W), derived from the site longitude.
+        The check therefore validates the *weather* grid's time standard
+        only; it cannot detect an error in the sensor clock, which is
+        what :mod:`src.time_alignment` is for.
 
-        Two hours, because the check compares a *clock*-derived
-        expectation against *solar* geometry and the two never coincide
-        exactly.  Areguá sits 2.6° west of the UTC−4 zone meridian
-        (60 °W), so true solar noon falls at 15.83 UTC — inside hourly
-        bin 15, one bin short of the clock-derived 16:00.  Hourly binning
-        contributes a further ±0.5 h.  The window is still far tighter
-        than the failure modes it exists to catch: the previous
-        Karaganda configuration peaked at 07:00 UTC (9 h off) and a
-        response served in Local Solar Time peaks at 12:00 (4 h off).
+        Two hours: hourly binning contributes ±0.5 h and the equation of
+        time a further ±0.25 h, while the failures the check exists to
+        catch are far larger (a response served in Local Solar Time
+        peaks at 12:00; the old Karaganda configuration at 07:00 UTC).
+    weather_snapshot_csv : str or None
+        Versioned CSV of the NASA POWER hourly series for this site and
+        period, in native POWER units, keyed by UTC hour.  When the file
+        exists it is used instead of the API, so a run needs no network
+        and cannot silently pick up a revised reanalysis.  Set to
+        ``None`` to query the API (with the JSON cache under
+        *raw_cache_dir*).
     nasa_power : NASAPowerConfig
         Nested configuration for NASA POWER API calls.
     """
@@ -138,8 +158,11 @@ class DataLoaderConfig:
     processed_dir: str = "data/processed"
     resample_freq: str = "1h"
     use_cache: bool = False
-    mendeley_utc_offset_hours: float = -4.0
+    mendeley_utc_offset_hours: float = 0.0
     solar_peak_tolerance_hours: float = 2.0
+    weather_snapshot_csv: Optional[str] = (
+        "data/raw/nasa_power_hourly_utc_-25.38_-57.35_20220711_20220917.csv"
+    )
     nasa_power: NASAPowerConfig = field(default_factory=NASAPowerConfig)
 
 

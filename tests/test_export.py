@@ -355,7 +355,9 @@ class TestRunMetadata:
         site = metadata["site"]
         assert site["country"] == "Paraguay"
         assert -26.0 < site["latitude"] < -24.0
-        assert site["mendeley_utc_offset_hours"] == -4.0
+        # The Mendeley record is stamped in UTC; the earlier −4 h offset
+        # put every sensor row four hours late against the weather.
+        assert site["mendeley_utc_offset_hours"] == 0.0
 
     def test_records_generation_timestamp(self, metadata) -> None:
         assert metadata["generated_utc"].startswith("20")

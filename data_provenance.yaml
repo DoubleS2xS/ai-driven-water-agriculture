@@ -4,59 +4,69 @@ datasets:
   doi: 10.17632/cjb4vy4mzj.3
   url: https://data.mendeley.com/datasets/cjb4vy4mzj/3
   license: CC BY 4.0
-  accessed: '2026-08-15'
+  accessed: '2026-11-30'
   files:
   - D_moisture.txt
   - D_valve.txt
   - D_flowmeter.txt
-  date_range: 2022-07-12 to 2022-09-16 (local time)
-  site: Areguá, Central Department, Paraguay
+  date_range: 2022-07-12 to 2022-09-16 (UTC)
+  site: Itaguá, Central Department, Paraguay
   country: Paraguay
   crop: strawberry
-  native_timezone: UTC-4 (PYT, Paraguay standard time)
-  utc_conversion: Timestamps are local wall-clock readings and are shifted by +4 h
-    to UTC before merging with NASA POWER. Paraguayan DST (PYST, UTC-03:00) runs from
-    the first Sunday of October to the fourth Sunday of March and therefore does not
-    overlap the 2022-07-12 → 2022-09-16 observation window; a single constant offset
-    is exact for this dataset.
-  notes: Soil moisture, electrovalve relay status, cumulative flow meter data.
+  companion_article: Orihuela L., Pacheco E., Bareiro J., Tapia A., Manzano J.M. (2025).
+    Deployment of a smart irrigation control system with capacity-based moisture sensors
+    on a production farm. J. Irrig. Drain. Eng. (ASCE). doi:10.1061/JIDEDH.IRENG-10124
+  native_timezone: UTC
+  utc_conversion: 'None. The dataset record states that timestamps are ''expressed
+    in UTC coordinates''; the configured offset is +0 h. Earlier revisions of this
+    pipeline treated them as Paraguayan wall-clock time and added 4 h, which misaligned
+    the sensor series with the weather by 4 h. The documented convention is supported
+    by src/time_alignment.py: the moisture response to rainfall and the sensor''s
+    diurnal temperature artefact both peak at a lag of 0 h against the UTC weather.'
+  notes: 'Soil moisture (about 20-min sampling), commanded electrovalve relay state
+    (about 5-min), cumulative flow meter (about 5-min). The valve was commanded by
+    a hysteresis controller running in the cloud (companion article). The relay records
+    commands, not delivered water: see src/label_qc.py for the flow-meter audit.'
 - name: NASA POWER Hourly Meteorological Data
   source: NASA Langley POWER Project (MERRA-2 reanalysis)
   url: https://power.larc.nasa.gov/api/temporal/hourly/point
   license: Public domain (NASA Open Data Policy)
-  accessed: '2026-08-15'
+  accessed: '2026-11-30'
   parameters:
   - T2M
   - RH2M
   - WS2M
   - ALLSKY_SFC_SW_DWN
+  - PRECTOTCORR
   coordinates:
-    lat: -25.31
-    lon: -57.39
-  site: Areguá, Central Department, Paraguay
+    lat: -25.38
+    lon: -57.35
+  site: Itaguá, Central Department, Paraguay
   country: Paraguay
-  date_range: 2022-07-12 to 2022-09-17 (UTC)
+  date_range: 2022-07-11 to 2022-09-17 (UTC)
   date_shift_applied: false
   time_standard: UTC
-  notes: Coordinates are the sensor deployment site itself (Areguá, Central Department,
-    Paraguay), not a different region. NASA POWER MERRA-2 reanalysis covers the exact
-    Mendeley observation period. No calendar-date shift was necessary; only the local→UTC
-    clock conversion described under the Mendeley entry. The API is called with time-standard=UTC
-    to avoid silent misalignment with Mendeley sensor clock-times (the POWER Hourly
-    API defaults to Local Solar Time).
+  snapshot: data/raw/nasa_power_hourly_utc_-25.38_-57.35_20220711_20220917.csv
+  notes: Coordinates are those of Itaguá town; the exact field location is not published.
+    The POWER responses for (-25.38, -57.35) and for the earlier Areguá point (-25.31,
+    -57.39) are identical in every parameter over the study window (same MERRA-2 cell).
+    The API is called with time-standard=UTC (the POWER Hourly API otherwise defaults
+    to Local Solar Time). The snapshot CSV holds the API response in native units;
+    its column sums match the live API to 0.001 over 2022-07-12 04:00 to 2022-09-17
+    03:00 UTC.
 output_conventions:
   timestamp_column:
     timezone: UTC
-    mendeley_utc_offset_hours: -4.0
-    note: 'All timestamps in the final merged DataFrame are in UTC. Mendeley sensor
-      timestamps are local Paraguayan wall-clock time (UTC-4) and are shifted by +4
-      h before the merge; NASA POWER is explicitly requested in UTC via time-standard=UTC.
-      The reconciliation is verified automatically after every merge: the mean diurnal
-      cycle of solar_radiation must peak at 16:00 UTC ± 2 h, otherwise the loader
-      raises.'
+    mendeley_utc_offset_hours: 0.0
+    note: All timestamps in the final merged DataFrame are in UTC. Mendeley sensor
+      timestamps are UTC as recorded; NASA POWER is explicitly requested in UTC. After
+      every merge the mean diurnal cycle of solar_radiation must peak at local solar
+      noon in UTC, 15.8 ± 2 h, otherwise the loader raises. This validates the weather
+      time standard only; the sensor clock is audited by src/time_alignment.py.
   flow_l: Differential (per-period) volume computed from the cumulative flow-meter
     readings.
   flow_l_cumulative: Raw cumulative readings preserved from D_flowmeter.txt.
+  precipitation: mm/h, NASA POWER PRECTOTCORR (bias-corrected precipitation), unconverted.
   solar_radiation:
     unit: W/m²
     native_unit: MJ/m²/hr (NASA POWER ALLSKY_SFC_SW_DWN)
@@ -66,22 +76,23 @@ output_conventions:
       units.
 assumptions:
 - id: A1
-  description: 'Meteorological covariates are NASA POWER MERRA-2 reanalysis for (-25.31,
-    -57.39) — Areguá, Central Department, Paraguay — i.e. a gridded regional proxy
-    for the SAME region and the SAME season as the Mendeley sensor deployment, not
-    in-situ measurements at the field. The residual limitation is spatial: MERRA-2
-    resolves roughly 0.5° × 0.625°, so sub-grid microclimate (canopy shading, local
-    advection, irrigation-induced humidity) is not represented. Earlier revisions
-    of this pipeline requested weather for Karaganda, Kazakhstan (49.80, 73.10) —
-    a different continent and the opposite hemisphere''s season. Those features were
-    uncorrelated with the target by construction and any result derived from them
-    is void.'
+  description: 'Meteorological covariates (including precipitation) are NASA POWER
+    MERRA-2 reanalysis for (-25.38, -57.35) — Itaguá, Central Department, Paraguay
+    — i.e. a gridded regional proxy for the SAME region and the SAME season as the
+    Mendeley sensor deployment, not in-situ measurements at the field. The residual
+    limitation is spatial: MERRA-2 resolves roughly 0.5° × 0.625°, so sub-grid microclimate
+    (canopy shading, local advection, irrigation-induced humidity) is not represented.
+    Earlier revisions of this pipeline requested weather for Karaganda, Kazakhstan
+    (49.80, 73.10) — a different continent and the opposite hemisphere''s season.
+    Those features were uncorrelated with the target by construction and any result
+    derived from them is void.'
 - id: A2
-  description: Mendeley timestamps are treated as local Paraguayan wall-clock time
-    (UTC-4) and converted to UTC with a single constant offset. This is exact for
-    the 2022-07-12 → 2022-09-16 window because Paraguayan DST does not overlap it.
-    The dataset documentation does not state the logger timezone explicitly; the assumption
-    is verified indirectly by the post-merge diurnal alignment check on solar_radiation.
+  description: 'Mendeley timestamps are UTC, as the dataset record states. This is
+    a documented fact rather than an assumption, but because an earlier revision got
+    it wrong it is cross-checked on the data: lag scans of the moisture record against
+    NASA POWER rainfall and air temperature (src/time_alignment.py) both peak at 0
+    h, and are weaker at the -4 h implied by a local-time logger. Analyses that use
+    weather report their sensitivity to the time base.'
 - id: A3
   description: ec_salt_concentration defaults to 2.0 dS/m, a documented approximation
     only. The cited source (Soil Systems, 2025, doi:10.3390/soilsystems9020057) reports

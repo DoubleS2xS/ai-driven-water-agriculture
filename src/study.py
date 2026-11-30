@@ -1,0 +1,414 @@
+"""Run the reworked study end to end and write every artefact.
+
+    python -m src.study                 # full run, about two minutes
+    python -m src.study --bootstrap 200 # quick check
+
+Stages, each writing to ``data/outputs/study/``:
+
+1. **Clock** — rain and temperature lag scans (:mod:`src.time_alignment`).
+2. **Labels** — flow-meter QC of every command and every uncommanded
+   delivery (:mod:`src.label_qc`).
+3. **Controller** — the hysteresis law identified from the logs, its
+   fidelity in and out of sample, and every switch labelled against it
+   (:mod:`src.controller`).
+4. **Forecast** — onset within 1, 3 and 6 h, every model through the same
+   in-fold decision layer, pooled block-bootstrap statistics
+   (:mod:`src.forecast`).
+5. **Departures** — the no-response watchdog and the uncommanded-wetting
+   detector, scored against the flow meter (:mod:`src.departure`).
+
+``study_summary.json`` collects the headline numbers that the README
+quotes; ``tests/test_readme_consistency.py`` pins them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import time
+import warnings
+from dataclasses import asdict, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict
+
+import numpy as np
+import pandas as pd
+
+from src.config import DataLoaderConfig
+from src.controller import (
+    classify_departures,
+    emulate,
+    fidelity,
+    fit_setpoints,
+    transition_readings,
+    weekly_setpoints,
+)
+from src.data_loader import load_weather_utc
+from src.departure import (
+    DepartureConfig,
+    causal_waits,
+    describe_config,
+    match_wetting,
+    summarise_watchdog,
+    summarise_wetting,
+    time_below_setpoint,
+    watchdog,
+    watchdog_curve,
+    wetting_alarms,
+)
+from src.export import git_provenance, package_versions
+from src.forecast import (
+    REFERENCE,
+    ForecastConfig,
+    build_forecast_frame,
+    describe_design,
+    paired_comparisons,
+    per_fold_scores,
+    reliability,
+    run_benchmark,
+    score_benchmark,
+    weekly_folds,
+)
+from src.label_qc import (
+    QCConfig,
+    classify_episodes,
+    hourly_qc,
+    summarise_qc,
+    uncommanded_flow_events,
+)
+from src.sensor_record import (
+    estimate_quantisation_step,
+    load_sensor_record,
+    relay_episodes,
+)
+from src.time_alignment import AlignmentConfig, assess_clock, scans_frame
+
+logger = logging.getLogger(__name__)
+
+OUT_DIR = Path("data/outputs/study")
+
+#: Start of the steady control phase: every opening before it departs
+#: from the law (set points still being changed), every one after it
+#: fits.  See ``controller_law.json``.
+STEADY_FROM = pd.Timestamp("2022-08-09")
+
+#: Split of the steady phase for the out-of-sample check of the law:
+#: identify on the first two weeks, emulate on the rest.
+LAW_SPLIT = pd.Timestamp("2022-08-25")
+
+
+def _json_default(o: Any) -> Any:
+    if isinstance(o, (pd.Timestamp, datetime)):
+        return o.isoformat()
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return None if not np.isfinite(o) else float(o)
+    if isinstance(o, np.bool_):
+        return bool(o)
+    if isinstance(o, (pd.Timedelta,)):
+        return o.total_seconds()
+    raise TypeError(f"Not serialisable: {type(o)}")
+
+
+def _clean(obj: Any) -> Any:
+    """Replace non-finite floats by None so the JSON is standard."""
+    if isinstance(obj, dict):
+        return {str(k): _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean(v) for v in obj]
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    return obj
+
+
+def write_json(obj: Any, path: Path) -> None:
+    path.write_text(
+        json.dumps(_clean(obj), indent=2, default=_json_default, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def write_csv(df: pd.DataFrame, path: Path) -> None:
+    df.to_csv(path, index=False, float_format="%.6g")
+
+
+# ======================================================================
+# Stages
+# ======================================================================
+
+def stage_clock(record, weather, out: Path, n_bootstrap: int) -> Dict[str, Any]:
+    cfg = AlignmentConfig(n_bootstrap=n_bootstrap)
+    a = assess_clock(record, weather, cfg)
+    write_json(a, out / "time_alignment.json")
+    write_csv(scans_frame(a), out / "time_alignment_scan.csv")
+    return {
+        "verdict": a["verdict"],
+        "rain_peak_lag_h": a["rain"]["peak_lag_h"],
+        "rain_r_utc": a["rain"]["contrast_utc_vs_local"]["r_a"],
+        "rain_r_local": a["rain"]["contrast_utc_vs_local"]["r_b"],
+        "rain_diff_ci": [a["rain"]["contrast_utc_vs_local"]["ci_low"],
+                         a["rain"]["contrast_utc_vs_local"]["ci_high"]],
+        "temperature_peak_lag_h": a["temperature"]["peak_lag_h"],
+        "temperature_r_utc": a["temperature"]["contrast_utc_vs_local"]["r_a"],
+        "temperature_r_local": a["temperature"]["contrast_utc_vs_local"]["r_b"],
+        "temperature_diff_ci": [a["temperature"]["contrast_utc_vs_local"]["ci_low"],
+                                a["temperature"]["contrast_utc_vs_local"]["ci_high"]],
+    }
+
+
+def stage_labels(record, rain, out: Path):
+    cfg = QCConfig()
+    eps = classify_episodes(record, cfg, rain)
+    ev = uncommanded_flow_events(record, cfg, rain)
+    hourly = hourly_qc(record, eps, ev, cfg)
+    summary = summarise_qc(eps, ev, hourly, cfg)
+    write_csv(eps, out / "label_qc_episodes.csv")
+    write_csv(ev, out / "label_qc_uncommanded.csv")
+    write_csv(hourly.reset_index(), out / "label_qc_hourly.csv")
+    write_json(summary, out / "label_qc_summary.json")
+    return eps, ev, hourly, summary
+
+
+def stage_controller(record, eps, out: Path) -> Dict[str, Any]:
+    step = estimate_quantisation_step(record.moisture["soil_moisture"])
+    tr = transition_readings(record, relay_episodes(record.relay))
+    law_all = fit_setpoints(tr)
+    steady = tr[tr["time"] >= STEADY_FROM]
+    law_steady = fit_setpoints(steady)
+    early = tr[tr["time"] < STEADY_FROM]
+    law_early = fit_setpoints(early)
+    ident = tr[(tr["time"] >= STEADY_FROM) & (tr["time"] < LAW_SPLIT)]
+    law_ident = fit_setpoints(ident)
+
+    labelled = classify_departures(tr, law_steady, step)
+    qc = eps.set_index("episode")["qc_class"]
+    labelled["qc_class"] = qc.reindex(labelled["episode"]).to_numpy()
+    labelled["phase"] = np.where(labelled["time"] >= STEADY_FROM, "steady", "commissioning")
+    write_csv(labelled, out / "controller_transitions.csv")
+    write_csv(weekly_setpoints(tr), out / "controller_weekly_setpoints.csv")
+
+    fid_in = fidelity(emulate(record, law_steady, start=STEADY_FROM))
+    fid_out = fidelity(emulate(record, law_ident, start=LAW_SPLIT))
+    fid_early = fidelity(emulate(record, law_steady, end=STEADY_FROM))
+
+    def compact(f):
+        return {
+            "n_samples": f["n_samples"],
+            "state_agreement": f["state_agreement"],
+            "cohen_kappa": f["cohen_kappa"],
+            **{f"{k}_{m}": f[k][m] for k in ("open", "close")
+               for m in ("n_actual", "n_simulated", "matched", "recall", "precision",
+                         "median_abs_error_min")},
+        }
+
+    crosstab = (
+        labelled.groupby(["phase", "kind", "departure"]).size()
+        .unstack(fill_value=0).reset_index()
+    )
+    write_csv(crosstab, out / "controller_departures_by_phase.csv")
+    by_qc = (
+        labelled[labelled["phase"] == "steady"]
+        .groupby(["kind", "qc_class", "departure"]).size()
+        .unstack(fill_value=0).reset_index()
+    )
+    write_csv(by_qc, out / "controller_departures_by_qc.csv")
+
+    result = {
+        "quantisation_step": step,
+        "steady_from": STEADY_FROM,
+        "law_all_data": asdict(law_all),
+        "law_commissioning": asdict(law_early),
+        "law_steady": asdict(law_steady),
+        "law_identified_before": {"until": LAW_SPLIT, **asdict(law_ident)},
+        "fidelity_steady_in_sample": compact(fid_in),
+        "fidelity_out_of_sample": {"from": LAW_SPLIT, **compact(fid_out)},
+        "fidelity_commissioning_with_steady_law": compact(fid_early),
+        "n_openings": int((tr["kind"] == "open").sum()),
+        "openings_at_lower_setpoint": int(
+            ((tr["kind"] == "open") & (tr["reading"].round(2) == round(law_steady.low, 2))).sum()
+        ),
+        "departures": {
+            phase: {kind: g.groupby("departure").size().to_dict()
+                    for kind, g in grp.groupby("kind")}
+            for phase, grp in labelled.groupby("phase")
+        },
+    }
+    write_json(result, out / "controller_law.json")
+    return result
+
+
+def stage_forecast(record, weather, out: Path, n_bootstrap: int, n_jobs: int) -> Dict[str, Any]:
+    cfg = ForecastConfig(n_bootstrap=n_bootstrap, n_jobs=n_jobs, steady_from=str(STEADY_FROM.date()))
+    frame = build_forecast_frame(record, weather, cfg)
+    preds, fits = run_benchmark(frame, config=cfg)
+    scores = pd.concat([score_benchmark(preds, cfg, "all"),
+                        score_benchmark(preds, cfg, "steady")], ignore_index=True)
+    paired = paired_comparisons(preds, cfg)
+    folds = weekly_folds(frame, cfg)
+    write_csv(preds, out / "forecast_predictions.csv")
+    write_csv(fits, out / "forecast_fits.csv")
+    write_csv(scores, out / "forecast_scores.csv")
+    write_csv(per_fold_scores(preds), out / "forecast_per_fold.csv")
+    write_csv(paired, out / "forecast_paired.csv")
+    write_csv(folds, out / "forecast_folds.csv")
+    best_learned = (
+        scores[(scores["subset"] == "all") & scores["model"].str.contains("_")
+               & ~scores["model"].str.startswith(("controller", "lightgbm_CW"))]
+        .sort_values("pr_auc", ascending=False).groupby("horizon").head(1)
+    )
+    write_csv(reliability(preds, [REFERENCE, "climatology", *best_learned["model"].unique()]),
+              out / "forecast_reliability.csv")
+    design = describe_design(frame, cfg)
+    write_json(design, out / "forecast_design.json")
+
+    headline: Dict[str, Any] = {"design": {k: v for k, v in design.items() if k != "config"}}
+    s_all = scores[scores["subset"] == "all"].set_index(["model", "horizon"])
+    for H in cfg.horizons:
+        ref = s_all.loc[(REFERENCE, H)]
+        bl = best_learned[best_learned["horizon"] == H].iloc[0]
+        cmp_ = paired[(paired["horizon"] == H) & (paired["family"] == "vs_reference")
+                      & (paired["model_a"] == bl["model"]) & (paired["metric"] == "pr_auc")].iloc[0]
+        weather_rows = paired[(paired["horizon"] == H) & (paired["family"] == "feature_set")
+                              & paired["model_a"].str.endswith("_MCW")
+                              & paired["model_b"].str.endswith("_MC")
+                              & (paired["metric"] == "pr_auc")]
+        headline[f"H{H}"] = {
+            "prevalence": ref["prevalence"],
+            "climatology_pr_auc": s_all.loc[("climatology", H), "pr_auc"],
+            "reference_pr_auc": ref["pr_auc"],
+            "reference_pr_auc_ci": [ref["pr_auc_ci_low"], ref["pr_auc_ci_high"]],
+            "reference_event_recall": ref["event_recall"],
+            "reference_false_alarms_per_day": ref["false_alarms_per_day"],
+            "best_learned": bl["model"],
+            "best_learned_pr_auc": bl["pr_auc"],
+            "best_learned_minus_reference": cmp_["diff"],
+            "best_learned_minus_reference_ci": [cmp_["ci_low"], cmp_["ci_high"]],
+            "best_learned_minus_reference_p": cmp_["p_value"],
+            "weather_contrasts": weather_rows[["model_a", "model_b", "diff", "ci_low", "ci_high", "p_value"]]
+                .to_dict(orient="records"),
+            "weather_only_pr_auc": s_all.loc[("lightgbm_CW", H), "pr_auc"],
+        }
+    return headline
+
+
+def stage_departures(record, eps, ev, rain, law_low: float, out: Path) -> Dict[str, Any]:
+    cfg = DepartureConfig()
+    waits = causal_waits(eps, cfg)
+    wd = watchdog(record, eps, waits, cfg)
+    below = time_below_setpoint(record, eps, law_low)
+    wd = wd.merge(below, on="episode")
+    write_csv(wd, out / "departure_watchdog.csv")
+    curve = watchdog_curve(record, eps, cfg)
+    write_csv(curve.drop(columns=["by_class"]), out / "departure_watchdog_curve.csv")
+    alarms, hits = wetting_alarms(record, rain, cfg)
+    ev_s, al_s = match_wetting(alarms, hits, ev, cfg)
+    write_csv(ev_s, out / "departure_wetting_events.csv")
+    write_csv(al_s, out / "departure_wetting_alarms.csv")
+    days = float((record.end - record.start) / pd.Timedelta(days=1))
+    faults = wd[wd["fault"]]
+    summary = {
+        "config": describe_config(cfg),
+        "watchdog": summarise_watchdog(wd),
+        "fault_hours_at_or_below_lower_setpoint": float(faults["hours_at_or_below_low"].sum()),
+        "lower_setpoint": law_low,
+        "wetting": summarise_wetting(ev_s, al_s, days),
+        "record_days": days,
+    }
+    write_json(summary, out / "departure_summary.json")
+    return summary
+
+
+# ======================================================================
+# Runner
+# ======================================================================
+
+def run_study(out: Path = OUT_DIR, n_bootstrap: int = 2000, n_jobs: int = 4) -> Dict[str, Any]:
+    """Run every stage and write ``study_summary.json`` and the metadata."""
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    loader_cfg = DataLoaderConfig()
+    record = load_sensor_record(loader_cfg)
+    weather = load_weather_utc(loader_cfg)
+    rain = weather["precipitation"]
+    timings: Dict[str, float] = {}
+
+    def timed(name, fn, *args):
+        t = time.time()
+        res = fn(*args)
+        timings[name] = round(time.time() - t, 1)
+        logger.info("Stage %s done in %.1f s", name, timings[name])
+        return res
+
+    clock = timed("clock", stage_clock, record, weather, out, n_bootstrap)
+    eps, ev, hourly, qc = timed("labels", stage_labels, record, rain, out)
+    law = timed("controller", stage_controller, record, eps, out)
+    fc = timed("forecast", stage_forecast, record, weather, out, n_bootstrap, n_jobs)
+    dep = timed("departures", stage_departures, record, eps, ev, rain,
+                law["law_steady"]["low"], out)
+
+    summary = {
+        "clock": clock,
+        "labels": {
+            "n_episodes": qc["episodes"]["n"],
+            "episodes_by_class": qc["episodes"]["by_class"],
+            "commanded_hours": qc["commanded_hours"]["n"],
+            "commanded_hours_without_delivery": round(
+                qc["commanded_hours"]["share_without_delivery"] * qc["commanded_hours"]["n"]),
+            "share_commanded_hours_without_delivery": qc["commanded_hours"]["share_without_delivery"],
+            "uncommanded_events": qc["uncommanded"]["n_events"],
+            "uncommanded_litres": qc["uncommanded"]["litres"],
+            "uncommanded_share_of_water": qc["uncommanded"]["share_of_metered_water"],
+            "metered_litres_total": qc["metered_litres_total"],
+        },
+        "controller": {
+            "law_steady": law["law_steady"],
+            "law_commissioning": law["law_commissioning"],
+            "fidelity_out_of_sample": law["fidelity_out_of_sample"],
+            "departures": law["departures"],
+        },
+        "forecast": fc,
+        "departures": {
+            "watchdog": dep["watchdog"],
+            "fault_hours_at_or_below_lower_setpoint": dep["fault_hours_at_or_below_lower_setpoint"],
+            "wetting": dep["wetting"],
+        },
+    }
+    write_json(summary, out / "study_summary.json")
+    write_json({
+        "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "git": git_provenance(),
+        "packages": package_versions(),
+        "settings": {"n_bootstrap": n_bootstrap, "steady_from": STEADY_FROM,
+                     "law_split": LAW_SPLIT,
+                     "mendeley_utc_offset_hours": loader_cfg.mendeley_utc_offset_hours,
+                     "weather_snapshot": loader_cfg.weather_snapshot_csv,
+                     "site": {"name": loader_cfg.nasa_power.site_name,
+                              "latitude": loader_cfg.nasa_power.latitude,
+                              "longitude": loader_cfg.nasa_power.longitude}},
+        "timings_s": {**timings, "total": round(time.time() - t0, 1)},
+    }, out / "study_metadata.json")
+    return summary
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run the reworked study.")
+    parser.add_argument("--out", default=str(OUT_DIR))
+    parser.add_argument("--bootstrap", type=int, default=2000)
+    parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--no-figures", action="store_true")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s")
+    warnings.filterwarnings("ignore")
+    out = Path(args.out)
+    run_study(out, args.bootstrap, args.jobs)
+    if not args.no_figures:
+        from src.study_figures import make_all
+        make_all(out)
+    logger.info("Study complete: %s", out)
+
+
+if __name__ == "__main__":
+    main()

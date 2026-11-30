@@ -7,9 +7,12 @@ This module combines two real, open data sources into a single hourly
 1. **Mendeley Data** — Smart irrigation control system dataset
    (doi:10.17632/cjb4vy4mzj.3): soil moisture, electrovalve relay
    status, cumulative flow-meter readings.  Recorded on a strawberry
-   field in Areguá, Central Department, **Paraguay**.
+   production farm in Itaguá, Central Department, **Paraguay**
+   (Orihuela et al., 2025, doi:10.1061/JIDEDH.IRENG-10124).
 2. **NASA POWER API** — Hourly reanalysis meteorology for the *same*
-   site (lat −25.31, lon −57.39): T2M, RH2M, WS2M, ALLSKY_SFC_SW_DWN.
+   site (lat −25.38, lon −57.35): T2M, RH2M, WS2M, ALLSKY_SFC_SW_DWN,
+   PRECTOTCORR.  A versioned snapshot of the response is kept under
+   ``data/raw/`` and used by default, so a run needs no network.
 
 Design decisions
 ----------------
@@ -23,14 +26,19 @@ Design decisions
   raw cumulative readings are preserved as ``flow_l_cumulative``.
 * All timestamps in the output DataFrame are in **UTC**.  The NASA POWER
   API is called with ``time-standard=UTC`` explicitly to avoid the
-  default Local Solar Time (LST).  The Mendeley timestamps are *local*
-  Paraguayan wall-clock time and are converted to UTC before the merge
-  by :func:`localize_mendeley_to_utc`, using the configured offset.
+  default Local Solar Time (LST).  The Mendeley timestamps are already
+  UTC — the dataset record says they are "expressed in UTC
+  coordinates" — so the configured offset is 0 and
+  :func:`localize_mendeley_to_utc` leaves them unchanged.  Earlier
+  revisions assumed local time (UTC−04:00) and added four hours, which
+  placed every sensor row four hours late against the weather.
 * After the merge, :func:`validate_diurnal_alignment` verifies that the
-  mean diurnal cycle of ``solar_radiation`` peaks at the UTC hour
-  implied by the configured local offset.  A misconfigured time standard
-  or a wrong longitude shows up here as a hard failure instead of a
-  silent, uncorrelated feature set.
+  mean diurnal cycle of ``solar_radiation`` peaks at local solar noon in
+  UTC, computed from the site longitude.  A response served in Local
+  Solar Time or a wrong longitude shows up here as a hard failure.  The
+  check says nothing about the *sensor* clock; that is audited
+  separately against rainfall and temperature by
+  :mod:`src.time_alignment`.
 
 References
 ----------
@@ -65,6 +73,7 @@ EXPECTED_COLUMNS: list[str] = [
     "humidity",
     "wind_speed",
     "solar_radiation",
+    "precipitation",
     "irrigation_event",
     "flow_l",
     "flow_l_cumulative",
@@ -80,15 +89,16 @@ Units
 - ``solar_radiation`` : W/m² — **converted** from the NASA POWER native
   unit (MJ/m²/hr) via multiplication by 277.78 during merge.  The
   conversion factor is 1 MJ/hr = 10⁶ J / 3600 s ≈ 277.78 W.
+- ``precipitation`` : mm/h (NASA POWER PRECTOTCORR, bias-corrected)
 - ``irrigation_event`` : binary {0, 1} (electrovalve relay status)
 - ``flow_l`` : litres per period (differential)
 - ``flow_l_cumulative`` : cumulative litres (raw)
 """
 
-#: Local solar noon, in local clock hours.  Used to derive the expected
-#: UTC hour of peak insolation from the site's UTC offset:
-#: ``peak_utc_hour = (SOLAR_NOON_LOCAL_HOUR - utc_offset_hours) % 24``.
-#: For Paraguay (offset −4) this yields 16:00 UTC.
+#: Solar noon in local *solar* time.  Used to derive the expected UTC hour
+#: of peak insolation from the site longitude:
+#: ``peak_utc_hour = (SOLAR_NOON_LOCAL_HOUR - longitude / 15) % 24``.
+#: For Itaguá (57.35 °W) this yields 15.8 UTC.
 SOLAR_NOON_LOCAL_HOUR: float = 12.0
 
 # Validation ranges: (column, min, max, allow_nan)
@@ -98,6 +108,7 @@ _VALIDATION_RULES: list[tuple[str, float, float, bool]] = [
     ("air_temp", -50.0, 60.0, False),
     ("wind_speed", 0.0, 50.0, False),
     ("solar_radiation", 0.0, 1200.0, False),
+    ("precipitation", 0.0, 200.0, False),
     ("flow_l", 0.0, float("inf"), True),
     ("flow_l_cumulative", 0.0, float("inf"), True),
 ]
@@ -242,30 +253,28 @@ def localize_mendeley_to_utc(
     *,
     timestamp_col: str = "timestamp",
 ) -> pd.DataFrame:
-    """Convert Mendeley local wall-clock timestamps to UTC.
-
-    The Mendeley loggers record the *local* clock time of the deployment
-    site.  NASA POWER is requested with ``time-standard=UTC``.  Merging
-    the two without an explicit conversion silently offsets every
-    meteorological covariate by the site's UTC offset, which destroys any
-    diurnal relationship between weather and soil moisture.
+    """Convert Mendeley timestamps to UTC.
 
     The conversion follows the standard convention ``local = UTC +
     offset``, hence::
 
-        utc = local - offset
+        utc = timestamp - offset
 
-    For Paraguay (``utc_offset_hours = -4``) this *adds* four hours.  The
-    offset is supplied by the caller from
-    :attr:`~src.config.DataLoaderConfig.mendeley_utc_offset_hours`; it is
-    deliberately not hard-coded here.
+    The Mendeley record states that its timestamps are already UTC, so
+    the configured offset is 0 and this function returns an unchanged
+    copy.  It is kept, with the offset supplied by the caller from
+    :attr:`~src.config.DataLoaderConfig.mendeley_utc_offset_hours`, so the
+    sensitivity of a result to the time base can be tested by changing
+    one constant (``-4`` reproduces the earlier, wrong assumption that the
+    loggers wrote Paraguayan wall-clock time).
 
     Parameters
     ----------
     df : pd.DataFrame
         Frame with a naive datetime column holding local timestamps.
     utc_offset_hours : float
-        UTC offset of the site's wall clock (negative west of Greenwich).
+        UTC offset of the clock the timestamps are written in (0 for UTC;
+        negative west of Greenwich).
     timestamp_col : str
         Name of the timestamp column to convert.
 
@@ -291,10 +300,10 @@ def localize_mendeley_to_utc(
     out[timestamp_col] = out[timestamp_col] + shift
 
     logger.info(
-        "Mendeley timestamps localised: local(UTC%+g) → UTC "
+        "Mendeley timestamps: clock UTC%+g → UTC "
         "(shift %+g h); %s → %s",
-        utc_offset_hours,
-        -utc_offset_hours,
+        utc_offset_hours + 0.0,
+        -utc_offset_hours + 0.0,
         out[timestamp_col].iloc[0],
         out[timestamp_col].iloc[-1],
     )
@@ -425,6 +434,121 @@ def fetch_nasa_power(
     return df
 
 
+def load_weather_snapshot(
+    path: Path | str,
+    parameters: list[str],
+    start_date: str | None = None,
+    end_date: str | None = None,
+) -> pd.DataFrame:
+    """Load a versioned NASA POWER snapshot instead of calling the API.
+
+    The snapshot is a CSV with a ``timestamp`` column (UTC, hourly) and
+    one column per POWER parameter in the API's native units — the same
+    frame :func:`fetch_nasa_power` returns.  It exists so that a run is
+    reproducible offline and cannot silently pick up a revised
+    reanalysis.
+
+    Parameters
+    ----------
+    path : Path or str
+        Snapshot CSV.
+    parameters : list[str]
+        POWER parameters the caller needs; all must be present.
+    start_date, end_date : str, optional
+        ``"YYYYMMDD"`` bounds (inclusive, whole days) to keep.
+
+    Returns
+    -------
+    pd.DataFrame
+        ``timestamp`` plus one column per parameter, sorted by time.
+
+    Raises
+    ------
+    FileNotFoundError
+        If *path* does not exist.
+    ValueError
+        If a parameter is missing, a timestamp repeats, or the requested
+        window is not covered.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Weather snapshot not found: {path}")
+    df = pd.read_csv(path)
+    missing = [p for p in parameters if p not in df.columns]
+    if missing:
+        raise ValueError(
+            f"Weather snapshot {path.name} lacks parameters {missing}; "
+            f"available: {list(df.columns)}"
+        )
+    df["timestamp"] = pd.to_datetime(df["timestamp"])
+    if not df["timestamp"].is_unique:
+        raise ValueError(f"Weather snapshot {path.name} repeats timestamps.")
+    df = df[["timestamp", *parameters]].sort_values("timestamp")
+    if start_date is not None and end_date is not None:
+        lo = pd.to_datetime(start_date, format="%Y%m%d")
+        hi = pd.to_datetime(end_date, format="%Y%m%d") + pd.Timedelta(hours=23)
+        if df["timestamp"].min() > lo:
+            raise ValueError(
+                f"Weather snapshot starts {df['timestamp'].min()}, after the "
+                f"requested start {lo}."
+            )
+        df = df[(df["timestamp"] >= lo) & (df["timestamp"] <= hi)]
+    logger.info(
+        "NASA POWER snapshot: %d hourly records, %s to %s (%s)",
+        len(df), df["timestamp"].iloc[0], df["timestamp"].iloc[-1], path.name,
+    )
+    return df.reset_index(drop=True)
+
+
+#: NASA POWER parameter → column name used throughout the pipeline.
+WEATHER_RENAME: dict[str, str] = {
+    "T2M": "air_temp",
+    "RH2M": "humidity",
+    "WS2M": "wind_speed",
+    "ALLSKY_SFC_SW_DWN": "solar_radiation",
+    "PRECTOTCORR": "precipitation",
+}
+
+#: NASA POWER hourly irradiance is in MJ/m²/h; 1 MJ/h = 277.78 W.
+MJ_PER_HOUR_TO_W_M2: float = 277.78
+
+
+def load_weather_utc(config: "DataLoaderConfig | None" = None) -> pd.DataFrame:
+    """Hourly weather at the site, indexed by UTC hour, pipeline names.
+
+    Reads the versioned snapshot named in the configuration (the API is
+    not called), renames the POWER parameters to the pipeline's column
+    names and converts irradiance to W/m².
+
+    Parameters
+    ----------
+    config : DataLoaderConfig, optional
+        Supplies the snapshot path and the parameter list.
+
+    Returns
+    -------
+    pd.DataFrame
+        Index ``timestamp`` (UTC hour start); columns among ``air_temp``
+        (°C), ``humidity`` (%), ``wind_speed`` (m/s),
+        ``solar_radiation`` (W/m²) and ``precipitation`` (mm/h).
+
+    Raises
+    ------
+    FileNotFoundError
+        If no snapshot is configured or the file is missing.
+    """
+    cfg = config or DataLoaderConfig()
+    if not cfg.weather_snapshot_csv:
+        raise FileNotFoundError("No weather snapshot configured.")
+    df = load_weather_snapshot(
+        cfg.weather_snapshot_csv, list(cfg.nasa_power.parameters),
+    )
+    df = df.rename(columns=WEATHER_RENAME).set_index("timestamp")
+    if "solar_radiation" in df.columns:
+        df["solar_radiation"] = df["solar_radiation"] * MJ_PER_HOUR_TO_W_M2
+    return df
+
+
 # ======================================================================
 # Merge & resample
 # ======================================================================
@@ -464,16 +588,10 @@ def merge_and_resample(
     df_v = df_valve.set_index("timestamp").resample(freq).max()  # 1 if any open
     df_f = df_flow.set_index("timestamp").resample(freq).last()  # last cumulative
 
-    df_w = df_weather.rename(columns={
-        "T2M": "air_temp",
-        "RH2M": "humidity",
-        "WS2M": "wind_speed",
-        "ALLSKY_SFC_SW_DWN": "solar_radiation",
-    }).set_index("timestamp")
+    df_w = df_weather.rename(columns=WEATHER_RENAME).set_index("timestamp")
     # Convert solar radiation: NASA POWER hourly unit is MJ/m²/hr;
     # we convert to W/m² (1 MJ/hr = 277.78 W) for standard SI usage.
-    _MJ_HR_TO_W_M2 = 277.78
-    df_w["solar_radiation"] = df_w["solar_radiation"] * _MJ_HR_TO_W_M2
+    df_w["solar_radiation"] = df_w["solar_radiation"] * MJ_PER_HOUR_TO_W_M2
     # Weather is already hourly — align to the same grid
     df_w = df_w.resample(freq).mean()
 
@@ -570,28 +688,35 @@ def validate_schema(df: pd.DataFrame) -> None:
     logger.info("Schema validation passed ✓")
 
 
-def expected_solar_peak_utc_hour(utc_offset_hours: float) -> float:
+def expected_solar_peak_utc_hour(longitude: float) -> float:
     """Return the UTC hour at which mean insolation should peak.
 
-    Derived from local solar noon and the site's UTC offset — see
-    :data:`SOLAR_NOON_LOCAL_HOUR`.  Never hard-code the result.
+    Local solar noon in UTC, from the site longitude — see
+    :data:`SOLAR_NOON_LOCAL_HOUR`.  The equation of time (±0.25 h) is
+    ignored; the check's tolerance absorbs it.
+
+    Earlier revisions derived this hour from the *sensor* clock offset
+    instead (``12 − offset``).  That conflated two unrelated quantities:
+    the expectation came out right (16 UTC) only because the assumed
+    offset happened to be close to the longitude's solar offset, and it
+    would have failed the moment the sensor offset was corrected.
 
     Parameters
     ----------
-    utc_offset_hours : float
-        UTC offset of the site's wall clock.
+    longitude : float
+        Site longitude in degrees, negative west of Greenwich.
 
     Returns
     -------
     float
-        Expected peak hour in ``[0, 24)`` UTC.  Paraguay (−4) → 16.0.
+        Expected peak hour in ``[0, 24)`` UTC.  Itaguá (−57.35) → 15.82.
     """
-    return (SOLAR_NOON_LOCAL_HOUR - utc_offset_hours) % 24.0
+    return (SOLAR_NOON_LOCAL_HOUR - longitude / 15.0) % 24.0
 
 
 def validate_diurnal_alignment(
     df: pd.DataFrame,
-    utc_offset_hours: float,
+    longitude: float,
     *,
     tolerance_hours: float = 1.0,
     column: str = "solar_radiation",
@@ -612,19 +737,19 @@ def validate_diurnal_alignment(
     Scope note
     ----------
     The check validates the *weather* grid's time standard against the
-    site's expected solar geometry.  It cannot, by construction, detect
-    an error in the Mendeley-side offset alone, because
-    ``solar_radiation`` originates entirely from NASA POWER and carries
-    its own timestamps.  The Mendeley conversion is guarded separately by
-    the single configured constant in
-    :func:`localize_mendeley_to_utc`.
+    site's solar geometry.  It cannot, by construction, detect an error
+    in the sensor clock, because ``solar_radiation`` originates entirely
+    from NASA POWER and carries its own timestamps.  (Earlier revisions
+    presented this check as verifying the sensor offset; it never could.)
+    The sensor clock is audited separately by :mod:`src.time_alignment`,
+    which lags the moisture record against rainfall and air temperature.
 
     Parameters
     ----------
     df : pd.DataFrame
         Merged hourly frame with UTC timestamps.
-    utc_offset_hours : float
-        UTC offset of the site's wall clock.
+    longitude : float
+        Site longitude in degrees, negative west of Greenwich.
     tolerance_hours : float
         Half-width of the acceptance window, in hours.
     column : str
@@ -662,7 +787,7 @@ def validate_diurnal_alignment(
         )
 
     observed_peak = float(profile.idxmax())
-    expected_peak = expected_solar_peak_utc_hour(utc_offset_hours)
+    expected_peak = expected_solar_peak_utc_hour(longitude)
 
     # Circular distance on a 24-hour clock.
     delta = abs(observed_peak - expected_peak) % 24.0
@@ -670,10 +795,10 @@ def validate_diurnal_alignment(
 
     logger.info(
         "Diurnal check: mean %s peaks at %02d:00 UTC "
-        "(expected %02d:00 UTC ± %g h, |Δ| = %.1f h)",
+        "(expected %.1f UTC ± %g h, |Δ| = %.1f h)",
         column,
         int(observed_peak),
-        int(expected_peak),
+        expected_peak,
         tolerance_hours,
         circular_delta,
     )
@@ -683,8 +808,8 @@ def validate_diurnal_alignment(
         raise ValueError(
             f"Diurnal alignment check FAILED for '{column}'.\n"
             f"  Observed peak hour : {int(observed_peak):02d}:00 UTC\n"
-            f"  Expected peak hour : {int(expected_peak):02d}:00 UTC "
-            f"(local solar noon at UTC{utc_offset_hours:+g})\n"
+            f"  Expected peak hour : {expected_peak:.1f} UTC "
+            f"(local solar noon at longitude {longitude:g})\n"
             f"  Circular offset    : {circular_delta:.1f} h "
             f"(tolerance {tolerance_hours:g} h)\n"
             f"  Top-3 hourly means : "
@@ -693,8 +818,7 @@ def validate_diurnal_alignment(
             "  The timezone reconciliation is wrong. Check, in order: "
             "(1) nasa_power.time_standard is 'UTC' and not the API default "
             "Local Solar Time; (2) nasa_power.latitude/longitude point at "
-            "the sensor site; (3) mendeley_utc_offset_hours matches the "
-            "logger wall clock. Any downstream metric computed on this "
+            "the sensor site. Any downstream metric computed on this "
             "merge would be meaningless."
         )
 
@@ -731,26 +855,37 @@ def generate_provenance(
                 "license": "CC BY 4.0",
                 "accessed": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
                 "files": ["D_moisture.txt", "D_valve.txt", "D_flowmeter.txt"],
-                "date_range": "2022-07-12 to 2022-09-16 (local time)",
+                "date_range": "2022-07-12 to 2022-09-16 (UTC)",
                 "site": config.nasa_power.site_name,
                 "country": config.nasa_power.country,
                 "crop": config.nasa_power.crop,
-                "native_timezone": (
-                    f"UTC{config.mendeley_utc_offset_hours:+g} "
-                    "(PYT, Paraguay standard time)"
+                "companion_article": (
+                    "Orihuela L., Pacheco E., Bareiro J., Tapia A., Manzano "
+                    "J.M. (2025). Deployment of a smart irrigation control "
+                    "system with capacity-based moisture sensors on a "
+                    "production farm. J. Irrig. Drain. Eng. (ASCE). "
+                    "doi:10.1061/JIDEDH.IRENG-10124"
                 ),
+                "native_timezone": "UTC",
                 "utc_conversion": (
-                    "Timestamps are local wall-clock readings and are "
-                    f"shifted by {-config.mendeley_utc_offset_hours:+g} h to "
-                    "UTC before merging with NASA POWER. Paraguayan DST "
-                    "(PYST, UTC-03:00) runs from the first Sunday of October "
-                    "to the fourth Sunday of March and therefore does not "
-                    "overlap the 2022-07-12 → 2022-09-16 observation window; "
-                    "a single constant offset is exact for this dataset."
+                    "None. The dataset record states that timestamps are "
+                    "'expressed in UTC coordinates'; the configured offset is "
+                    f"{config.mendeley_utc_offset_hours:+g} h. Earlier "
+                    "revisions of this pipeline treated them as Paraguayan "
+                    "wall-clock time and added 4 h, which misaligned the "
+                    "sensor series with the weather by 4 h. The documented "
+                    "convention is supported by src/time_alignment.py: the "
+                    "moisture response to rainfall and the sensor's diurnal "
+                    "temperature artefact both peak at a lag of 0 h against "
+                    "the UTC weather."
                 ),
                 "notes": (
-                    "Soil moisture, electrovalve relay status, cumulative "
-                    "flow meter data."
+                    "Soil moisture (about 20-min sampling), commanded "
+                    "electrovalve relay state (about 5-min), cumulative flow "
+                    "meter (about 5-min). The valve was commanded by a "
+                    "hysteresis controller running in the cloud (companion "
+                    "article). The relay records commands, not delivered "
+                    "water: see src/label_qc.py for the flow-meter audit."
                 ),
             },
             {
@@ -768,19 +903,21 @@ def generate_provenance(
                 },
                 "site": config.nasa_power.site_name,
                 "country": config.nasa_power.country,
-                "date_range": "2022-07-12 to 2022-09-17 (UTC)",
+                "date_range": "2022-07-11 to 2022-09-17 (UTC)",
                 "date_shift_applied": date_shift_applied,
                 "time_standard": config.nasa_power.time_standard,
+                "snapshot": config.weather_snapshot_csv,
                 "notes": (
-                    "Coordinates are the sensor deployment site itself "
-                    f"({config.nasa_power.site_name}), not a different "
-                    "region. NASA POWER MERRA-2 reanalysis covers the exact "
-                    "Mendeley observation period. No calendar-date shift was "
-                    "necessary; only the local→UTC clock conversion described "
-                    "under the Mendeley entry. The API is called with "
-                    "time-standard=UTC to avoid silent misalignment with "
-                    "Mendeley sensor clock-times (the POWER Hourly API "
-                    "defaults to Local Solar Time)."
+                    "Coordinates are those of Itaguá town; the exact field "
+                    "location is not published. The POWER responses for "
+                    "(-25.38, -57.35) and for the earlier Areguá point "
+                    "(-25.31, -57.39) are identical in every parameter over "
+                    "the study window (same MERRA-2 cell). The API is called "
+                    "with time-standard=UTC (the POWER Hourly API otherwise "
+                    "defaults to Local Solar Time). The snapshot CSV holds "
+                    "the API response in native units; its column sums match "
+                    "the live API to 0.001 over 2022-07-12 04:00 to "
+                    "2022-09-17 03:00 UTC."
                 ),
             },
         ],
@@ -790,16 +927,15 @@ def generate_provenance(
                 "mendeley_utc_offset_hours": config.mendeley_utc_offset_hours,
                 "note": (
                     "All timestamps in the final merged DataFrame are in UTC. "
-                    "Mendeley sensor timestamps are local Paraguayan wall-clock "
-                    f"time (UTC{config.mendeley_utc_offset_hours:+g}) and are "
-                    f"shifted by {-config.mendeley_utc_offset_hours:+g} h "
-                    "before the merge; NASA POWER is explicitly requested in "
-                    "UTC via time-standard=UTC. The reconciliation is verified "
-                    "automatically after every merge: the mean diurnal cycle "
-                    "of solar_radiation must peak at "
-                    f"{int(expected_solar_peak_utc_hour(config.mendeley_utc_offset_hours)):02d}:00 UTC "
+                    "Mendeley sensor timestamps are UTC as recorded; NASA "
+                    "POWER is explicitly requested in UTC. After every merge "
+                    "the mean diurnal cycle of solar_radiation must peak at "
+                    "local solar noon in UTC, "
+                    f"{expected_solar_peak_utc_hour(config.nasa_power.longitude):.1f} "
                     f"± {config.solar_peak_tolerance_hours:g} h, otherwise the "
-                    "loader raises."
+                    "loader raises. This validates the weather time standard "
+                    "only; the sensor clock is audited by "
+                    "src/time_alignment.py."
                 ),
             },
             "flow_l": (
@@ -808,6 +944,10 @@ def generate_provenance(
             ),
             "flow_l_cumulative": (
                 "Raw cumulative readings preserved from D_flowmeter.txt."
+            ),
+            "precipitation": (
+                "mm/h, NASA POWER PRECTOTCORR (bias-corrected "
+                "precipitation), unconverted."
             ),
             "solar_radiation": {
                 "unit": "W/m²",
@@ -824,8 +964,8 @@ def generate_provenance(
             {
                 "id": "A1",
                 "description": (
-                    "Meteorological covariates are NASA POWER MERRA-2 "
-                    "reanalysis for "
+                    "Meteorological covariates (including precipitation) are "
+                    "NASA POWER MERRA-2 reanalysis for "
                     f"({config.nasa_power.latitude}, "
                     f"{config.nasa_power.longitude}) — "
                     f"{config.nasa_power.site_name} — i.e. a gridded "
@@ -845,14 +985,15 @@ def generate_provenance(
             {
                 "id": "A2",
                 "description": (
-                    "Mendeley timestamps are treated as local Paraguayan "
-                    f"wall-clock time (UTC{config.mendeley_utc_offset_hours:+g}) "
-                    "and converted to UTC with a single constant offset. This "
-                    "is exact for the 2022-07-12 → 2022-09-16 window because "
-                    "Paraguayan DST does not overlap it. The dataset "
-                    "documentation does not state the logger timezone "
-                    "explicitly; the assumption is verified indirectly by the "
-                    "post-merge diurnal alignment check on solar_radiation."
+                    "Mendeley timestamps are UTC, as the dataset record "
+                    "states. This is a documented fact rather than an "
+                    "assumption, but because an earlier revision got it wrong "
+                    "it is cross-checked on the data: lag scans of the "
+                    "moisture record against NASA POWER rainfall and air "
+                    "temperature (src/time_alignment.py) both peak at 0 h, "
+                    "and are weaker at the -4 h implied by a local-time "
+                    "logger. Analyses that use weather report their "
+                    "sensitivity to the time base."
                 ),
             },
             {
@@ -893,8 +1034,8 @@ def load_dataset(config: DataLoaderConfig) -> pd.DataFrame:
     Steps
     -----
     1. Load three Mendeley CSV/TXT files (dynamic column discovery).
-    2. Convert their local wall-clock timestamps to UTC.
-    3. Fetch (or load cached) NASA POWER hourly weather data.
+    2. Convert their timestamps to UTC (a no-op: they are recorded in UTC).
+    3. Load the NASA POWER snapshot, or fetch/load the cached API response.
     4. Merge and resample to a uniform grid.
     5. Validate schema, value ranges, and diurnal alignment.
     6. Save processed output and provenance file.
@@ -944,9 +1085,9 @@ def load_dataset(config: DataLoaderConfig) -> pd.DataFrame:
     df_valve = load_mendeley_csv(valve_file, target_value_name="irrigation_event")
     df_flow = load_mendeley_csv(flow_file, target_value_name="flow_l_cumulative")
 
-    # --- Local wall-clock → UTC ----------------------------------------
+    # --- Sensor clock → UTC (offset 0: recorded in UTC) ----------------
     # Must happen BEFORE the NASA POWER date range is derived, so the
-    # requested window covers the shifted observation period.
+    # requested window covers the observation period in UTC.
     offset = config.mendeley_utc_offset_hours
     df_moisture = localize_mendeley_to_utc(df_moisture, offset)
     df_valve = localize_mendeley_to_utc(df_valve, offset)
@@ -962,14 +1103,26 @@ def load_dataset(config: DataLoaderConfig) -> pd.DataFrame:
     end_date = all_ts.max().strftime("%Y%m%d")
     logger.info("Mendeley date range: %s → %s", start_date, end_date)
 
-    # --- Fetch NASA POWER ----------------------------------------------
-    df_weather = fetch_nasa_power(
-        config=config.nasa_power,
-        start_date=start_date,
-        end_date=end_date,
-        cache_dir=Path(config.raw_cache_dir),
-        use_cache=config.use_cache,
+    # --- NASA POWER: versioned snapshot if present, else API/cache -----
+    snapshot = (
+        Path(config.weather_snapshot_csv)
+        if config.weather_snapshot_csv else None
     )
+    if snapshot is not None and snapshot.exists():
+        df_weather = load_weather_snapshot(
+            snapshot,
+            parameters=list(config.nasa_power.parameters),
+            start_date=start_date,
+            end_date=end_date,
+        )
+    else:
+        df_weather = fetch_nasa_power(
+            config=config.nasa_power,
+            start_date=start_date,
+            end_date=end_date,
+            cache_dir=Path(config.raw_cache_dir),
+            use_cache=config.use_cache,
+        )
 
     # --- Merge and resample --------------------------------------------
     merged = merge_and_resample(
@@ -984,7 +1137,7 @@ def load_dataset(config: DataLoaderConfig) -> pd.DataFrame:
     validate_schema(merged)
     validate_diurnal_alignment(
         merged,
-        utc_offset_hours=config.mendeley_utc_offset_hours,
+        longitude=config.nasa_power.longitude,
         tolerance_hours=config.solar_peak_tolerance_hours,
     )
 

@@ -10,26 +10,31 @@ data_loader:
   processed_dir: data/processed
   resample_freq: "1h"
   use_cache: false
-  # Wall clock of the Mendeley sensor loggers: local = UTC + offset.
-  # Paraguay = UTC-04:00 (PYT) for the whole 2022-07-12 → 2022-09-16
-  # window; PYST (UTC-03:00) runs Oct → Mar and does not apply.
-  # Local timestamps are therefore converted to UTC by adding 4 hours.
-  mendeley_utc_offset_hours: -4.0
+  # Clock of the Mendeley timestamps: utc = timestamp - offset.
+  # 0 — the dataset record (doi:10.17632/cjb4vy4mzj.3) states that the
+  # timestamps are "expressed in UTC coordinates". Earlier revisions
+  # assumed Paraguayan wall-clock time (UTC-04:00) and added 4 h, which
+  # put every sensor row 4 h late against the weather. Set -4.0 only to
+  # reproduce that error for a sensitivity check (src/time_alignment.py).
+  mendeley_utc_offset_hours: 0.0
   # Half-width (hours) of the acceptance window for the post-merge
-  # solar-radiation diurnal check. Expected peak hour is derived from
-  # mendeley_utc_offset_hours, not hard-coded (-> 16:00 UTC).
-  # 2 h, because a clock-derived expectation never matches solar geometry
-  # exactly: Areguá is 2.6° west of the 60°W zone meridian, so true solar
-  # noon is 15.83 UTC (bin 15), plus ±0.5 h of hourly binning. Still far
-  # tighter than the errors it catches (Karaganda peaked at 07:00 UTC;
-  # a Local-Solar-Time response peaks at 12:00).
+  # solar-radiation diurnal check. The expected peak is local solar noon
+  # in UTC, 12 - longitude/15 = 15.8 UTC for Itaguá (57.35°W, i.e. EAST
+  # of the 60°W meridian). The check validates the weather time standard
+  # only; it cannot see the sensor clock.
   solar_peak_tolerance_hours: 2.0
+  # Versioned NASA POWER response (native units, UTC). Used instead of the
+  # API when present; set to null to query the API and JSON cache.
+  weather_snapshot_csv: data/raw/nasa_power_hourly_utc_-25.38_-57.35_20220711_20220917.csv
   nasa_power:
-    # Areguá, Central Department, Paraguay — the strawberry-producing
-    # district where the Mendeley dataset was recorded.
-    latitude: -25.31
-    longitude: -57.39
-    site_name: "Areguá, Central Department, Paraguay"
+    # Itaguá, Central Department, Paraguay — the strawberry production
+    # farm named by the companion article (Orihuela et al., 2025,
+    # doi:10.1061/JIDEDH.IRENG-10124). The earlier Areguá point
+    # (-25.31, -57.39) lies in the same MERRA-2 cell: both return
+    # identical series.
+    latitude: -25.38
+    longitude: -57.35
+    site_name: "Itaguá, Central Department, Paraguay"
     country: Paraguay
     crop: strawberry
     parameters:
@@ -37,6 +42,7 @@ data_loader:
       - RH2M
       - WS2M
       - ALLSKY_SFC_SW_DWN
+      - PRECTOTCORR
     community: AG
     temporal: hourly
     base_url: https://power.larc.nasa.gov/api/temporal

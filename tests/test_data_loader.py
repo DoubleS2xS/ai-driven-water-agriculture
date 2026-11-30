@@ -42,6 +42,7 @@ def _make_valid_df(n: int = 48) -> pd.DataFrame:
         "humidity": rng.uniform(20, 90, n),
         "wind_speed": rng.uniform(0, 10, n),
         "solar_radiation": rng.uniform(0, 800, n),
+        "precipitation": rng.uniform(0, 2, n),
         "irrigation_event": rng.choice([0.0, 1.0], n),
         "flow_l": rng.uniform(0, 50, n),
         "flow_l_cumulative": np.cumsum(rng.uniform(0, 50, n)),
@@ -214,8 +215,12 @@ def _synthetic_diurnal_frame(
 
 
 class TestLocalizeToUTC:
-    def test_paraguay_offset_adds_four_hours(self) -> None:
-        """local = UTC + offset, so UTC = local - (-4) = local + 4 h."""
+    def test_negative_offset_adds_hours(self) -> None:
+        """local = UTC + offset, so UTC = local - (-4) = local + 4 h.
+
+        Kept to pin the arithmetic: -4 is the earlier, wrong assumption
+        about this dataset and remains available for sensitivity runs.
+        """
         df = pd.DataFrame({
             "timestamp": pd.to_datetime(["2022-07-12 00:03:51"]),
             "soil_moisture": [74.29],
@@ -247,30 +252,41 @@ class TestLocalizeToUTC:
 
 
 class TestExpectedSolarPeak:
-    def test_paraguay_expects_16_utc(self) -> None:
-        assert expected_solar_peak_utc_hour(-4.0) == 16.0
+    def test_itagua_expects_solar_noon_before_16_utc(self) -> None:
+        """57.35 °W is EAST of 60 °W, so solar noon precedes 16:00 UTC."""
+        assert expected_solar_peak_utc_hour(-57.35) == pytest.approx(15.823, abs=1e-3)
 
-    def test_utc_site_expects_noon(self) -> None:
+    def test_greenwich_expects_noon(self) -> None:
         assert expected_solar_peak_utc_hour(0.0) == 12.0
 
     def test_wraps_around_midnight(self) -> None:
-        """A UTC+13 site's local noon is 23:00 UTC the previous day."""
-        assert expected_solar_peak_utc_hour(13.0) == 23.0
+        """At 165 °E local solar noon is 01:00 UTC."""
+        assert expected_solar_peak_utc_hour(165.0) == pytest.approx(1.0)
+
+    def test_independent_of_sensor_clock(self) -> None:
+        """The expectation depends on the site, never on the logger offset."""
+        import inspect
+        params = inspect.signature(expected_solar_peak_utc_hour).parameters
+        assert list(params) == ["longitude"]
+
+    def test_default_sensor_offset_is_utc(self) -> None:
+        """The dataset record states its timestamps are UTC."""
+        assert DataLoaderConfig().mendeley_utc_offset_hours == 0.0
 
 
 class TestDiurnalAlignment:
     def test_correct_alignment_passes(self) -> None:
         df = _synthetic_diurnal_frame(peak_utc_hour=16)
         peak = validate_diurnal_alignment(
-            df, utc_offset_hours=-4.0, tolerance_hours=2.0,
+            df, longitude=-57.35, tolerance_hours=2.0,
         )
         assert peak == 16.0
 
     def test_one_bin_early_still_passes(self) -> None:
-        """Real data peaks at 15:00 UTC — solar noon is 15.83 UTC."""
+        """Real data peaks in bin 15:00 UTC — solar noon is 15.82 UTC."""
         df = _synthetic_diurnal_frame(peak_utc_hour=15)
         validate_diurnal_alignment(
-            df, utc_offset_hours=-4.0, tolerance_hours=2.0,
+            df, longitude=-57.35, tolerance_hours=2.0,
         )
 
     def test_karaganda_profile_fails(self) -> None:
@@ -278,7 +294,7 @@ class TestDiurnalAlignment:
         df = _synthetic_diurnal_frame(peak_utc_hour=7)
         with pytest.raises(ValueError, match="Diurnal alignment check FAILED"):
             validate_diurnal_alignment(
-                df, utc_offset_hours=-4.0, tolerance_hours=2.0,
+                df, longitude=-57.35, tolerance_hours=2.0,
             )
 
     def test_local_solar_time_response_fails(self) -> None:
@@ -286,28 +302,28 @@ class TestDiurnalAlignment:
         df = _synthetic_diurnal_frame(peak_utc_hour=12)
         with pytest.raises(ValueError, match="Diurnal alignment check FAILED"):
             validate_diurnal_alignment(
-                df, utc_offset_hours=-4.0, tolerance_hours=2.0,
+                df, longitude=-57.35, tolerance_hours=2.0,
             )
 
     def test_wraparound_is_circular_not_linear(self) -> None:
-        """23:00 vs 00:00 is a 1 h gap, not 23 h."""
+        """At 180° solar noon is 00:00 UTC; a 23:00 peak is 1 h off, not 23 h."""
         df = _synthetic_diurnal_frame(peak_utc_hour=23)
         validate_diurnal_alignment(
-            df, utc_offset_hours=12.0, tolerance_hours=2.0,
+            df, longitude=180.0, tolerance_hours=2.0,
         )
 
     def test_all_nan_raises(self) -> None:
         df = _synthetic_diurnal_frame(peak_utc_hour=16)
         df["solar_radiation"] = np.nan
         with pytest.raises(ValueError, match="no non-NaN values"):
-            validate_diurnal_alignment(df, utc_offset_hours=-4.0)
+            validate_diurnal_alignment(df, longitude=-57.35)
 
     def test_missing_column_raises(self) -> None:
         df = _synthetic_diurnal_frame(peak_utc_hour=16).drop(
             columns=["solar_radiation"]
         )
         with pytest.raises(ValueError, match="Diurnal check needs columns"):
-            validate_diurnal_alignment(df, utc_offset_hours=-4.0)
+            validate_diurnal_alignment(df, longitude=-57.35)
 
 
 class TestSiteConfiguration:
@@ -410,3 +426,38 @@ class TestOfflineMode:
         )
         assert len(df) == 2
         assert "T2M" in df.columns
+
+
+class TestWeatherSnapshot:
+    """The versioned NASA POWER snapshot the study reads instead of the API."""
+
+    def test_pipeline_names_and_units(self, tmp_path: Path) -> None:
+        from src.data_loader import MJ_PER_HOUR_TO_W_M2, load_weather_utc
+
+        snap = tmp_path / "snap.csv"
+        pd.DataFrame({
+            "timestamp": pd.date_range("2022-07-12", periods=3, freq="1h"),
+            "T2M": [20.0, 21.0, 22.0], "RH2M": [80.0, 70.0, 60.0],
+            "WS2M": [1.0, 2.0, 3.0], "ALLSKY_SFC_SW_DWN": [0.0, 1.0, 2.0],
+            "PRECTOTCORR": [0.0, 0.5, 0.0],
+        }).to_csv(snap, index=False)
+        w = load_weather_utc(DataLoaderConfig(weather_snapshot_csv=str(snap)))
+        assert list(w.columns) == [
+            "air_temp", "humidity", "wind_speed", "solar_radiation", "precipitation",
+        ]
+        assert w.index.name == "timestamp"
+        assert w["solar_radiation"].iloc[2] == pytest.approx(2.0 * MJ_PER_HOUR_TO_W_M2)
+
+    def test_missing_snapshot_is_an_error(self) -> None:
+        from src.data_loader import load_weather_utc
+
+        with pytest.raises(FileNotFoundError):
+            load_weather_utc(DataLoaderConfig(weather_snapshot_csv=None))
+
+    def test_committed_snapshot_covers_the_record(self) -> None:
+        from src.data_loader import load_weather_utc
+
+        w = load_weather_utc()
+        assert w.index.min() <= pd.Timestamp("2022-07-12")
+        assert w.index.max() >= pd.Timestamp("2022-09-16 23:00")
+        assert w.index.is_unique and w.notna().all().all()
