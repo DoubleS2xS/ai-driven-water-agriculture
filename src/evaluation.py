@@ -1,6 +1,6 @@
 """One decision layer and one set of statistics for every model.
 
-The rejected manuscript compared a moisture rule whose cut point was
+The original protocol (v1) compared a moisture rule whose cut point was
 tuned for training F1 against learned models scored at a fixed 0.5, and
 summarised five non-exchangeable folds with Student-*t* intervals.  This
 module replaces both halves:

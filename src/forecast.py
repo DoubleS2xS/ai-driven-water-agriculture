@@ -1,6 +1,6 @@
 """Will the controller open the valve within the next *H* hours?
 
-The rejected manuscript asked whether the valve would be open during
+The original protocol (v1) asked whether the valve would be open during
 hour *t* from features of hour *t* − 1: a command issued in the first
 minutes of hour *t* counted as "forecast" with almost no lead, and a
 valve held open for days by a dry supply counted as dozens of correct

@@ -1,137 +1,283 @@
-# Forecasting Irrigation Events from Soil-Moisture History: A Reproducible Benchmark with Explainable Models
+# Reading an Irrigation Controller from Its Sensor Record
 
-This repository contains the full, deterministic pipeline behind the study.
-It predicts whether a drip-irrigation electrovalve will be **open during
-hour *t*** using only information observable at **hour *t* − 1 or earlier**,
-and benchmarks gradient-boosted trees against four reference models.
+**Set-point identification, onset forecasting and probe-only fault detection on an open drip-irrigation IoT dataset**
 
-Every number quoted in the manuscript is produced by `python -m
-src.evaluate_pipeline` and written to `data/outputs/`. None is transcribed
-by hand.
+A soil-moisture probe, a valve relay and a flow meter logged a drip-irrigated
+strawberry field in Itaguá, Paraguay, from 12 July to 16 September 2022
+([Mendeley Data, doi:10.17632/cjb4vy4mzj.3](https://data.mendeley.com/datasets/cjb4vy4mzj/3)).
+The valve in that field is switched by an on/off controller reading the probe:
+it opens when the reading falls to a lower set point and closes when it climbs
+to an upper one. This repository studies the record as what it is, a
+controlled system, and asks five questions of it.
+
+| | Question | Answered by |
+|:-:|:--|:--|
+| 1 | Which clock are the sensor timestamps on? | `src/time_alignment.py` |
+| 2 | Did each valve command deliver water, and did water arrive without one? | `src/label_qc.py` |
+| 3 | What law does the controller follow, and where does the record depart from it? | `src/controller.py` |
+| 4 | Can a learned model forecast the next opening, 1, 3 or 6 h ahead, better than the controller's own law? | `src/forecast.py`, `src/evaluation.py` |
+| 5 | Can the probe alone tell that a watering failed, or that water arrived without a command? | `src/departure.py` |
+
+`python -m src.study` answers all five and writes every table and figure to
+`data/outputs/study/`; the file names in §3–§7 are relative to that folder.
+Every result quoted in this README is read from `data/outputs/`, and
+`tests/test_readme_consistency.py` fails if one of them disagrees with the
+file it comes from.
+
+This is version 2 of the study. Version 1 forecast whether the valve would be
+open in the next hour, with gradient-boosted trees and weather features. It
+still runs, and §9 explains what changed and why its question is superseded.
 
 ---
 
-# 1. Data and site
+## 1. Findings
+
+1. **The sensor clock is UTC**, as the dataset record states. Version 1
+   treated the timestamps as Paraguayan local time and so placed every sensor
+   row four hours late against the weather. Two lag scans against the weather
+   both peak at zero lag (§3).
+2. **A valve command is not an irrigation.** By the flow meter, 10 of the 59
+   commanded episodes delivered almost nothing and 8 more ran at a degraded
+   rate: 238 of the 333 commanded hours (71.5 %) delivered less than 20 L.
+   Meanwhile 25 537 L, 32.1 % of all metered water, arrived in 35 events with
+   the valve closed (§4).
+3. **The controller follows a hysteresis law until something overrides it.**
+   From 9 August it opens at a reading of 70.61 and closes at 77.14. In that
+   phase 39 of 43 openings and 32 of 43 closures follow the law, and all 7
+   dry-line episodes were closed early, before the probe reached the upper set
+   point (§5).
+4. **No learned model ranks coming openings better than the law.** With the
+   same in-fold calibration and alarm threshold for every model, the law
+   reaches PR-AUC 0.338, 0.641 and 0.782 at 1, 3 and 6 h. The best learned
+   model at each lead scores 0.032, 0.076 and 0.038 lower, and at 3 h and 6 h
+   every tree ensemble is significantly worse than the law. Weather adds
+   nothing at any lead, and weather alone scores at climatology (§6).
+5. **The probe alone catches dry-line faults within about an hour, and most
+   uncommanded watering within about half an hour.** A watchdog that waits
+   twice the usual response time detects 12 of the 18 faulty episodes,
+   including all 8 dry-line episodes that ran past its wait, and alarms on 4 of
+   the 41 nominal ones. A wetting detector finds 22 of the 24 uncommanded
+   deliveries that reached the probe, with 0.09 unexplained alarms per day
+   (§7).
+
+---
+
+## 2. Data and time base
 
 | | |
 |:--|:--|
-| Sensor data | Mendeley Data, [doi:10.17632/cjb4vy4mzj.3](https://data.mendeley.com/datasets/cjb4vy4mzj/3) — soil moisture, electrovalve relay, flow meter |
-| Site | Areguá, Central Department, **Paraguay** (−25.31, −57.39), strawberry field |
-| Period | 2022-07-12 → 2022-09-16 local time (UTC−04:00) |
-| Weather | NASA POWER hourly MERRA-2 reanalysis for the **same** coordinates |
-| Design matrix | 1 313 supervised hours × 40 causal features, 23.6 % positive |
+| Sensor data | Mendeley Data, [doi:10.17632/cjb4vy4mzj.3](https://data.mendeley.com/datasets/cjb4vy4mzj/3), CC BY 4.0: soil moisture about every 20 min (quantised in steps of 0.41), relay state and cumulative flow about every 5 min |
+| Site | Itaguá, Central Department, Paraguay (−25.38, −57.35), strawberry field; the deployment is described by Orihuela et al. (2025), *J. Irrig. Drain. Eng.*, [doi:10.1061/JIDEDH.IRENG-10124](https://doi.org/10.1061/JIDEDH.IRENG-10124) |
+| Period | 2022-07-12 → 2022-09-16, UTC |
+| Weather | NASA POWER hourly (MERRA-2) for the site, requested in UTC and frozen as a snapshot in `data/raw/` |
 
-Mendeley timestamps are local Paraguayan wall-clock time and are converted
-to UTC by adding four hours before the merge. Paraguayan DST does not
-overlap the observation window, so a single constant offset is exact.
-
-The reconciliation is verified automatically after every merge: the mean
-diurnal cycle of `solar_radiation` must peak at 16:00 UTC ± 2 h, or the
-loader raises. See `src/data_loader.py::validate_diurnal_alignment`.
+The study reads each series at its own sampling (`src/sensor_record.py`).
+Logging gaps stay explicit rather than being interpolated, and a decision hour
+that the record cannot label is dropped, not imputed. Sources, licences and
+the time convention are documented in `data_provenance.yaml`.
 
 ---
 
-# 2. Problem statement
+## 3. The clock check
 
-**Target** — `irrigation_event(t)` ∈ {0, 1}.
+Version 1 added four hours to every sensor timestamp, and its safeguard, the
+diurnal peak of NASA irradiance, could not notice the error, because NASA
+POWER is served in UTC whatever the sensor clock does. A check that can decide
+the question has to use the sensor series. `src/time_alignment.py` runs two,
+each correlating the sensor response at recorded time τ with the weather at
+UTC time τ − *k*, so that a clock running at UTC + *o* peaks at *k* = *o*:
 
-**Features** — strictly causal. Every column on row *t* is a function of
-observations at *t* − 1 or earlier: soil-moisture lags, drying-rate
-differences, causal rolling statistics, weather lags and daily
-aggregates, calendar encodings, and autoregressive lags of the target.
+* **Rain.** Hourly moisture rises against hourly NASA rainfall, in hours
+  untouched by metered water.
+* **Temperature.** Capacitive probes read slightly higher as the soil warms.
+  In quiet hours, with no water and no command, hourly changes in the reading
+  track hourly changes in air temperature.
 
-Two groups of columns are excluded **by construction** and the exclusion
-is enforced by `src/features.py::assert_no_forbidden_features`, not merely
-intended:
+| Check | Hours | Peak lag | *r* at UTC (*k* = 0) | *r* at the version 1 offset (*k* = −4) | Difference, 95 % CI |
+|:--|--:|--:|--:|--:|:--|
+| Rain → moisture rise | 1 138 | 0 h | 0.132 | 0.055 | [−0.045, 0.174] |
+| Warming → reading change | 397 | 0 h | 0.224 | −0.009 | [0.154, 0.365] |
 
-* `soil_moisture(t)` — moisture rises *because* the valve opened, so
-  conditioning on it turns forecasting into after-the-fact detection.
-* `flow_l`, `flow_l_cumulative` — the metered volume the valve delivered.
-  Forbidden at every lag.
-
-The no-look-ahead contract is machine-checked: `tests/test_features.py`
-blanks the tail of the input and asserts that no earlier feature moves,
-and separately blanks a single row and asserts that row's own features do
-not move. Together these pin the contract to *t* − 1 and earlier exactly.
-
----
-
-# 3. Validation protocol
-
-* **Rolling-origin cross-validation**, 5 expanding-window folds — primary.
-* **Chronological 80/20 holdout**, single ordered split — secondary, for
-  comparability with the wider literature.
-* Nothing is shuffled. `src/validation.py::assert_splits_are_ordered`
-  raises if any fold's test block is not strictly after its training data.
-* All preprocessing is fitted **inside the training fold** via
-  `sklearn.Pipeline`; there is no code path that fits a transformer on the
-  test block.
-
-The irrigation regime is strongly non-stationary — the test-block positive
-rate ranges from 3.2 % (late July) to 79.8 % (early September). Folds are
-therefore **not exchangeable**, and per-fold results are reported
-alongside every aggregate. See `data/outputs/folds.csv`.
+Both scans peak at zero lag. The rain contrast alone does not exclude the old
+offset, but the temperature contrast does. Intervals come from a 24-hour
+moving-block bootstrap. Figure: `figures/fig1_clock_check.png`.
 
 ---
 
-# 4. Repository structure
+## 4. What the flow meter says about the labels
 
-```text
-.
-├── configs/
-│   └── default.yaml              site coordinates, timezone, feature windows
-│
-├── data/
-│   ├── raw/                      cached NASA POWER JSON (coords in filename)
-│   ├── processed/                merged_hourly.csv
-│   └── outputs/                  all result artefacts and figures
-│
-├── src/
-│   ├── config.py                 every tunable constant
-│   ├── data_loader.py            merge, UTC reconciliation, diurnal check
-│   ├── features.py               causal feature construction, leakage guard
-│   ├── validation.py             rolling-origin CV, ordering invariants
-│   ├── preprocessing.py          per-fold preprocessing policy
-│   ├── metrics.py                imbalanced-classification metric set
-│   ├── statistics.py             confidence intervals, paired bootstrap
-│   ├── baselines.py              the four reference models
-│   ├── tuning.py                 nested CV for hyperparameter selection
-│   ├── onset.py                  irrigation-onset protocol
-│   ├── sensitivity.py            per-fold export, episode-dominance check
-│   ├── export.py                 result artefacts and run provenance
-│   ├── evaluate_pipeline.py      main experiment
-│   ├── robustness_experiment.py  corruption/healing study (separate)
-│   ├── data_corruption.py        drift and missingness injection
-│   ├── data_healing.py           MICE imputation, drift compensation
-│   └── models/
-│       ├── irrigation_ml.py      XGBoost / LightGBM wrapper
-│       └── explanation.py        SHAP figures and instance selection
-│
-├── tests/                        443 tests
-│   ├── test_features.py          41   causality contract, leakage guard
-│   ├── test_explanation.py       54   SHAP selection, waterfall styling
-│   ├── test_readme_consistency.py 14  README numbers vs data/outputs/
-│   ├── test_sensitivity.py       39   episode dominance, subset aggregates
-│   ├── test_baselines.py         37   baselines and metrics
-│   ├── test_statistics.py        37   intervals, bootstrap
-│   ├── test_data_loader.py       32   merge, timezone, diurnal alignment
-│   ├── test_onset.py             32   episodes, onset target, restriction
-│   ├── test_validation.py        31   fold ordering, preprocessing leakage
-│   ├── test_export.py            31   artefacts and provenance
-│   ├── test_robustness_experiment.py 21  separation, fair comparison
-│   ├── test_tuning.py            20   nested CV, outer-test isolation
-│   ├── test_ablation.py          19   feature sets, shared-rows invariant
-│   ├── test_data_corruption.py   16   drift/missingness injection
-│   ├── test_data_healing.py      13   imputation and compensation
-│   └── test_models.py            12   predictor API
-│
-├── requirements.txt
-└── data_provenance.yaml
-```
+The relay logs commands, not water. `src/label_qc.py` audits every commanded
+episode against the meter, by its mean delivery rate over the hours it was
+logged:
+
+| Class | Rule | Episodes | Hours commanded | Litres |
+|:--|:--|--:|--:|--:|
+| nominal | ≥ 350 L/h | 41 | 51.4 | 41 026 |
+| low flow | 30–350 L/h | 8 | 47.6 | 7 050 |
+| no flow | < 30 L/h | 10 | 260.0 | 508 |
+
+238 of the 333 commanded hours (71.5 %) delivered less than 20 L. Version 1
+counted every one of them as an irrigation hour. Its longest "irrigation
+episode", 117 hours that supplied 37.7 % of its positive hours, is two
+back-to-back commands from 28 August to 2 September that delivered 63 L
+between them: a dry line, not an irrigation.
+
+The reverse also happens. The meter registered 35 deliveries with the valve
+closed, 25 537 L in all, which is 32.1 % of the 79 480 L metered over the
+record. 24 of them raised the probe reading. Most come before 5 August or on
+7–9 September, and most start between 05:00 and 10:00 or between 13:00 and
+18:00 local time, a pattern consistent with watering by hand or by a second
+system.
+
+Tables: `label_qc_episodes.csv`, `label_qc_uncommanded.csv`,
+`label_qc_hourly.csv`, `label_qc_summary.json`. Figure:
+`figures/fig2_record_timeline.png`.
 
 ---
 
-# 5. Installation
+## 5. The controller
+
+`src/controller.py` reads the set points off the log. The controller opens on
+the first reading at or below *L* and closes on the first at or above *U*, so
+the reading at each switch estimates the set point, and the median over
+switches ignores the few commands issued off the law.
+
+| Phase | Lower set point *L* | Upper set point *U* |
+|:--|--:|--:|
+| Commissioning, before 9 August | 71.84 | 76.73 |
+| Steady control, from 9 August | 70.61 | 77.14 |
+
+Every switch is then labelled against the steady law, using the reading before
+it: on the law, **early** (the set point had not been reached) or **late**
+(it had been crossed a reading earlier).
+
+| Steady phase | On the law | Early | Late |
+|:--|--:|--:|--:|
+| Openings | 39 | 0 | 4 |
+| Closures | 32 | 11 | 0 |
+
+The early closures are where something other than the law took over. All 7
+no-flow episodes of the steady phase were closed early, as were 3 of the 6
+low-flow ones and 1 of the 30 nominal ones: the line was dry, the probe never
+reached *U*, and the valve was closed anyway, presumably by an operator or a
+timeout. In the commissioning phase every one of the 16 openings fired above
+the steady *L*, because the set point was still higher.
+
+Run forward on the readings after 25 August with set points fitted before it,
+the law agrees with the logged valve state 75.8 % of the time (Cohen's
+κ = 0.53) and reproduces 11 of the 23 openings, with a median timing error of
+5 min. The openings it misses mostly follow an early closure of a dry line,
+which the law cannot produce, or a closure below the upper set point fitted
+before 25 August, after which the emulated valve stays open.
+
+Tables: `controller_transitions.csv`, `controller_law.json`,
+`controller_weekly_setpoints.csv`, `controller_departures_by_phase.csv`,
+`controller_departures_by_qc.csv`. Figure:
+`figures/fig3_controller_switches.png`.
+
+---
+
+## 6. Forecasting the next opening
+
+**Question.** At decision time τ, on the hour, with the valve closed: will the
+controller command an opening in (τ, τ + *H*], for *H* = 1, 3 or 6 h?
+
+**Information set.** Everything used at τ was stamped at or before τ:
+moisture readings and relay samples, and weather for hours that had ended. A
+decision hour is dropped when the valve state at τ is unknown, the last
+reading is more than an hour old, or the relay log is interrupted inside the
+label window. `tests/test_forecast.py` cuts the record at τ₀ and requires
+every feature up to τ₀ to stay unchanged.
+
+**Models.**
+
+| Model | Score |
+|:--|:--|
+| `climatology` | the training prevalence, the no-skill reference |
+| `controller_margin` | **the law**: distance of the latest reading above the lower set point, tracked causally as the median trigger of the last seven openings |
+| `controller_extrapolation` | the law with the reading projected *H* hours ahead along its 3-hour slope |
+| `logistic_*`, `lightgbm_*`, `xgboost_*` | on feature set `M` (16 probe and controller-state features), `MC` (+ time of day) or `MCW` (+ 10 weather features) |
+| `lightgbm_CW` | time of day and weather only, a control that cannot see the soil |
+
+**One decision layer for all.** Inside each training window, time-ordered
+inner splits give out-of-sample scores. A Platt map is fitted on them, the
+alarm threshold maximises F1 on the calibrated inner scores, and each
+learner's class weighting is chosen on the same scores by log-loss. The law
+goes through exactly the same layer; no model ever sees its test block before
+it is scored.
+
+**Validation.** Seven weekly test blocks from 1 August, each trained on every
+earlier decision hour whose label window closed before the block starts.
+Predictions are pooled across blocks and scored once. Intervals and paired
+differences come from a moving-block bootstrap over the pooled hours, with
+24-hour blocks and 2 000 replicates.
+
+| Lead | Test hours | Openings in window | Climatology | Law, PR-AUC [95 % CI] | Best learned model | PR-AUC | Learned − law [95 % CI] | *p* |
+|:--|--:|--:|--:|:--|:--|--:|:--|--:|
+| 1 h | 796 | 44 (5.5 %) | 0.065 | 0.338 [0.292, 0.540] | `lightgbm_M` | 0.306 | −0.032 [−0.208, 0.063] | 0.379 |
+| 3 h | 790 | 128 (16.2 %) | 0.192 | 0.641 [0.579, 0.761] | `logistic_MC` | 0.565 | −0.076 [−0.218, 0.067] | 0.273 |
+| 6 h | 784 | 254 (32.4 %) | 0.399 | 0.782 [0.712, 0.860] | `logistic_MC` | 0.744 | −0.038 [−0.138, 0.068] | 0.535 |
+
+* **Against the law.** None of the nine learned models scores a higher PR-AUC
+  than the law at any of the three leads. At 3 h and 6 h all six
+  tree-ensemble variants score significantly lower (paired bootstrap,
+  *p* ≤ 0.036). The only significant advantage learning shows is calibration
+  at 6 h, where `logistic_MC` has the lower Brier score (−0.032, 95 % CI
+  [−0.058, −0.006]).
+* **Weather.** Adding the ten weather features to `MC` changes PR-AUC by
+  −0.080 to +0.100 across the three learners and three leads, and none of the
+  nine contrasts is significant. Weather and time of day alone score 0.061,
+  0.180 and 0.380, against climatology's 0.065, 0.192 and 0.399.
+* **Events.** The test period holds 44 openings. At the F1 threshold the law
+  warns of 43.2 %, 59.1 % and 65.9 % of them at 1, 3 and 6 h, with 1.12, 0.94
+  and 0.55 false alarms per 24 decision hours. The best learned models warn of
+  more openings, 47.7 %, 68.2 % and 90.9 %, at the price of roughly three to
+  six times as many false alarms (3.20, 3.74 and 3.21).
+* **Scope.** At 1 h the learned models train on 5 to 38 positive hours per
+  fold. The benchmark shows that the law is hard to beat with one season of
+  data, not that it cannot be beaten. Scoring only the steady phase keeps the
+  law ahead of every learned model at every lead (`forecast_scores.csv`,
+  subset `steady`).
+
+Tables: `forecast_scores.csv`, `forecast_paired.csv`, `forecast_per_fold.csv`,
+`forecast_reliability.csv`, `forecast_fits.csv`, `forecast_folds.csv`,
+`forecast_design.json`, and every out-of-fold prediction in
+`forecast_predictions.csv`. Figures: `figures/fig4_forecast_skill.png`,
+`figures/fig5_reliability.png`.
+
+---
+
+## 7. Departures the probe can see
+
+The meter is the ground truth here, and the detectors never read it.
+
+**No-response watchdog.** After every opening, wait *W* and alarm if the
+reading has not risen two quantisation steps above its value at the opening.
+*W* is twice the median response time of the episodes that closed before this
+one opened (60 min until five responses have been seen), so it is learned
+from the probe alone and never from the future; its median is 57 min.
+
+The watchdog detects 12 of the 18 faulty episodes: all 8 no-flow episodes
+that stayed open longer than their wait, and 4 of the 7 such low-flow ones.
+It alarms on 4 of the 41 nominal episodes. The faulty episodes were open for
+307.6 h, of which 287.1 h came after the alarm would have fired, and the
+reading sat at or below the lower set point for 193.4 h of them.
+
+**Uncommanded-wetting detector.** With the valve closed, alarm when the
+reading rises by two steps within 60 min, except in the 90 min after a
+commanded episode closes. Of the 35 uncommanded deliveries, 24 reached the
+probe, and the detector finds 22 of those (91.7 %), carrying 22 587 of the
+25 537 L, with a median of 35 min from the start of flow to the alarm. It
+raises 28 alarms: 18 explained by metered water, 4 by rain and 6 by neither,
+which is 0.09 unexplained alarms per day.
+
+Tables: `departure_watchdog.csv`, `departure_watchdog_curve.csv`,
+`departure_wetting_events.csv`, `departure_wetting_alarms.csv`,
+`departure_summary.json`. Figure: `figures/fig6_watchdog.png`.
+
+---
+
+## 8. Running
 
 Python 3.11 or newer.
 
@@ -142,247 +288,118 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
----
-
-# 6. Running
-
 ```bash
-python -m src.data_loader --config configs/default.yaml   # rebuild dataset
-python -m src.evaluate_pipeline                           # main experiment
-python -m src.robustness_experiment                       # robustness study
-pytest -q                                                 # 443 tests
+python -m src.study                                       # the study, about 6 min on 4 cores
+python -m src.study_figures                               # redraw its figures from the artefacts
+python -m src.evaluate_pipeline --config configs/default.yaml   # version 1 protocol, about 90 s
+python -m src.figures                                     # version 1 figures
+pytest -q                                                 # 538 tests
 ```
 
-Useful flags for `evaluate_pipeline`:
-
-```
---n-seeds N          repeated runs (default 10)
---bootstrap N        bootstrap iterations (default 10000)
---compare-metric     roc_auc | pr_auc
---shap-fold          last (default) | best
---inner-folds N      inner folds for nested-CV tuning (default 3)
---skip-nested-cv     skip tuning (the slowest step)
---skip-onset         skip the onset protocol
-```
+Flags for `src.study`: `--bootstrap N` (default 2000), `--jobs N` (default
+4), `--out DIR`, `--no-figures`. `python -m src.data_loader --config
+configs/default.yaml` rebuilds `data/processed/merged_hourly.csv`, the hourly
+table version 1 reads.
 
 ---
 
-# 7. Metrics
+## 9. Version 1, and what changed
 
-Positive class ≈ 23.6 %, so the metric set is chosen for imbalance:
+Version 1 asked whether the valve would be open during hour *t*, from
+features of hour *t* − 1, and compared gradient-boosted trees with a
+moisture-threshold rule, logistic regression and persistence. Checked against
+the raw logs, its design fails in six places, and version 2 replaces each.
 
-* **PR-AUC (average precision)** — the metric of record. Compare it
-  against the **positive rate (0.2361)**, never against 0.5.
-* ROC-AUC, F1, precision, recall, Brier score, confusion matrix.
-
-No metric is reported without an interval. Intervals are Student-*t* over
-the five folds, clipped to [0, 1].
-
-**All six models are deterministic** — ten seeds produce byte-identical
-results, because the tree ensembles run without row or column subsampling
-and the remaining models have no random component. The seed-level interval
-therefore has zero width and is *not* used as the confidence interval; it
-is preserved in the `seed_*` columns of `results_summary.csv` and flagged
-by `deterministic_across_seeds`.
-
----
-
-# 8. Results
-
-Numbers live in `data/outputs/`, regenerated on every run:
-
-| File | Contents |
-|:--|:--|
-| `results_summary.csv` | model × metric × mean × SD × 95 % CI |
-| `baselines.csv` | baselines with no-skill reference and gap to the best main model |
-| `ablation.csv` | feature set × model × metric |
-| `feature_importance.csv` | mean \|SHAP\| per feature, ranked, tagged by block |
-| `folds.csv` | fold periods, sizes, class balance, episode dominance |
-| `model_comparison.json` | paired bootstrap: difference, CI, p-value |
-| `nested_cv.csv` | hyperparameters selected per outer fold, inner and outer scores |
-| `onset_results.csv` | onset protocol: model × metric, with folds actually scored |
-| `per_fold_metrics.csv` | every protocol × model × fold, all metrics, fold size and balance |
-| `sensitivity_summary.csv` | means and intervals with and without episode-dominated folds |
-| `run_metadata.json` | library versions, git commit, dataset shape, site, episode structure |
-
-Headline findings, all reproducible from those files:
-
-1. Under rolling-origin CV the gradient-boosted models **do not beat** a
-   soil-moisture threshold rule or logistic regression. The single 80/20
-   split reverses this ranking, because its test block lies entirely in
-   the easy late-season regime — which is why the holdout is reported as
-   a secondary result only.
-2. **Tuning does not change this.** Nested cross-validation, selecting on
-   inner folds of each training block only, moves PR-AUC by +0.005
-   (XGBoost, 0.596 → 0.601) and −0.027 (LightGBM, 0.657 → 0.631) — both
-   still below the threshold baseline's 0.700. The finding is not an
-   artifact of library defaults.
-3. Weather **degrades** performance: adding the 16 meteorological features
-   to the soil-moisture lags lowers PR-AUC (ablation A → B).
-4. The leakage control (set E, weather only) sits at chance —
-   ROC-AUC ≈ 0.51–0.54 against a no-skill 0.50.
-5. Predicting **when irrigation starts** is much harder than predicting
-   whether it is ongoing, but still well above chance: PR-AUC 0.385
-   against a no-skill 0.053. The threshold baseline leads here too.
-6. One 117-hour episode supplies 37.7 % of all positive hours and falls
-   inside a single fold, inflating every model's PR-AUC by roughly 0.10.
-   Excluding that fold by a **data-driven rule** lowers the absolute
-   numbers but **preserves the model ranking** — see §9.
-
----
-
-# 9. Robustness to an episode-dominated fold
-
-One irrigation episode runs for 117 consecutive hours and supplies 37.7 %
-of all positive hours in the design matrix. It falls almost entirely
-inside one rolling-origin fold, whose test block is 79.8 % positive and
-where both gradient-boosted models reach a PR-AUC of 1.000.
-
-Predicting the interior of one long episode is close to predicting
-persistence, so that fold is excluded and the aggregates reported twice.
-
-**The exclusion rule is data-driven, not chosen after seeing the results.**
-A fold is excluded when more than
-`episode_dominance_threshold` (default 0.5) of its irrigating test hours
-come from a single episode. The measure is computed from the episode
-labelling alone, so it describes the period rather than any target, and it
-is stated before any model is fitted. Observed dominance:
-
-| Fold | Episodes | Largest | Dominance | Excluded |
-|-----:|---------:|--------:|----------:|:---------|
-| 1 | 5 | 2 h | 0.286 | no |
-| 2 | 9 | 9 h | 0.360 | no |
-| 3 | 14 | 12 h | 0.308 | no |
-| 4 | 3 | 117 h | **0.672** | **yes** |
-| 5 | 15 | 15 h | 0.259 | no |
-
-The separation is wide, not borderline. Excluding fold 4 lowers PR-AUC by
-0.075–0.130 across all six models — least for the moisture threshold
-(−0.075), most for the majority baseline (−0.130) — but **does not change
-the ranking**, so the all-folds figures may be quoted provided the
-inflation is stated. Under nested CV the drop is −0.100 (XGBoost) and
-−0.092 (LightGBM).
-
-Exclusions are applied **per protocol**, because fold numbers index
-different periods when the row sets differ: the onset protocol splits
-1 003 eligible hours rather than 1 313, and has *no* dominated fold —
-restricting to hours with the valve closed already removes the interior of
-the long episode.
-
-Tables: `folds.csv`, `per_fold_metrics.csv`, `sensitivity_summary.csv`.
-
----
-
-# 10. Feature ablation
-
-| Set | Features | Purpose |
+| Version 1 | What the record shows | Version 2 |
 |:--|:--|:--|
-| A | soil-moisture lags only | how far past moisture alone gets |
-| B | + weather | does regional reanalysis add anything |
-| C | + calendar | does time-of-day/season add anything |
-| D | + irrigation autoregressive lags | full set |
-| E | weather only | **leakage control** — must be near chance |
+| Sensor timestamps shifted by +4 h as local time | The record is in UTC (§3) | No shift; two lag scans confirm it |
+| Site at Areguá (−25.31, −57.39) | The deployment is in Itaguá | Itaguá coordinates; same MERRA-2 cell, so the weather values are unchanged |
+| Relay state as the irrigation label | 71.5 % of commanded hours delivered no water (§4) | Flow-meter audit of every command and every uncommanded delivery |
+| Target: valve open during hour *t* | Mostly persistence; a valve held open by a dry line counts as dozens of correct forecasts | Opening within *H* hours, from closed-valve decision hours |
+| Threshold rule tuned for training F1, learners scored at 0.5 | The rule is the controller itself, and the comparison was not like for like | The identified law as the reference, one in-fold decision layer for every model |
+| Student-*t* intervals over five non-exchangeable folds | Regimes differ sharply between folds | Pooled out-of-fold scores, block bootstrap, paired differences |
 
-Every set is a **column subset of one matrix**, so all five are scored on
-the identical 1 090 held-out rows. Rebuilding per set would drop a
-different warm-up period and confound features with sample size.
+**Version 1 re-run on the UTC clock.** `python -m src.evaluate_pipeline`
+still reproduces the original protocol, now on the corrected clock, and
+writes it to `data/outputs/`. The moisture rule is unaffected, since it never
+reads weather; the learned models move, but not past it.
 
----
+| PR-AUC, rolling-origin CV | Four-hour shift | UTC clock |
+|:--|--:|--:|
+| Moisture threshold | 0.700 | 0.700 |
+| Logistic regression | 0.696 | 0.645 |
+| XGBoost | 0.596 | 0.644 |
+| LightGBM | 0.657 | 0.627 |
 
-# 11. Onset protocol — predicting *when* irrigation starts
+On the UTC clock:
 
-The main target is dominated by continuation: `irrigation_event(t-1)`
-alone correlates with it at r = 0.81, so a model can score well having
-learned only that what was happening a moment ago probably still is.
+* Nested cross-validation moves PR-AUC by −0.002 (XGBoost) and −0.008
+  (LightGBM). Tuning does not close the gap to the threshold rule.
+* Adding weather to the moisture lags lowers logistic regression's PR-AUC
+  from 0.634 to 0.528 and leaves XGBoost at 0.603 → 0.606. Weather alone sits
+  at ROC-AUC 0.455–0.562.
+* For onsets, the threshold rule scores PR-AUC 0.385 against a no-skill
+  0.053.
+* The design matrix is 1 313 hours with a positive rate of 0.2361, and its
+  117-hour dry-line run supplies 37.7 % of the positive hours (§4).
 
-`src/onset.py` targets the decision a controller actually makes:
-
-``onset(t) = 1`` iff the valve is open at *t* and was closed at *t − 1*.
-
-Evaluation is restricted to hours where the valve **was closed**, since
-an onset is impossible otherwise and keeping those rows would pad the
-negative class with free correct answers. Two consequences are handled
-explicitly: `irrigation_event_lag1h` becomes constant and is dropped, and
-the persistence baseline degenerates into the majority baseline and is
-excluded rather than reported twice.
-
-Onsets are 45 of the 1 003 eligible hours (4.5 %) across the whole design
-matrix, but **5.3 %** of the 835 hours that actually fall in a test block.
-The reported PR-AUC is a fold average over those test blocks, so **0.053
-is its no-skill reference** — the majority baseline scores exactly that.
-The two figures are both correct and describe different row sets; quoting
-4.5 % against a fold-averaged PR-AUC would compare a metric to the
-prevalence of data it was not computed on.
-
-Either way the folds hold a handful of positives each, so the intervals
-are wide. Results: `onset_results.csv`, per-fold in `per_fold_metrics.csv`.
+The four-hour-shift column is from commit `a2dfc0e`. Tables:
+`results_summary.csv`, `nested_cv.csv`, `ablation.csv`, `onset_results.csv`,
+`folds.csv`, `per_fold_metrics.csv`, `sensitivity_summary.csv`, and SHAP
+explanations (`shap_*.png`, `shap_instances.json`). Figures:
+`data/outputs/figures/`. The version 1 modules are listed below.
 
 ---
 
-# 12. Nested cross-validation
+## 10. Repository structure
 
-The threshold baseline is fitted on every training fold while the tree
-models ran at library defaults — a fair objection to the headline
-comparison. `src/tuning.py` removes it: each outer training fold is split
-again, a small grid is scored on those **inner** folds only, and the
-winner is refitted on the whole outer training fold before the outer test
-block is touched once.
-
-Selected parameters differ between folds, which is information rather than
-noise — an early fold with 7 positive examples supports a much smaller
-model than a late one with 252. Results: `nested_cv.csv`.
-
----
-
-# 13. Explainability outputs
-
-Generated in `data/outputs/`:
-
-* `shap_summary_beeswarm.png` — global importance and effect direction.
-* `shap_waterfall_confident_true_positive.png` — the most confident
-  correct alarm.
-* `shap_waterfall_confident_false_positive.png` — the most confident
-  *wrong* alarm, the most informative single plot in the set.
-* `shap_waterfall_borderline.png` — the instance nearest the 0.5 boundary.
-* `shap_dependence_{1,2,3}_<feature>.png` — the top three features.
-* `shap_instances.json` — the row index, timestamp and probability of
-  every instance plotted, so the manuscript can name the hours it shows.
-
-Instances are selected by what each demonstrates, not by position. Reading
-the waterfall plots requires the training fold's moisture distribution
-alongside: an absolute value that looks high in the record as a whole can
-be near the bottom of a given fold's training range.
+```text
+.
+├── configs/default.yaml          site, clock offset, weather snapshot, feature windows
+├── data/
+│   ├── raw/                      NASA POWER snapshot (coordinates and dates in the name)
+│   ├── processed/                merged_hourly.csv (version 1 input)
+│   └── outputs/
+│       ├── study/                version 2: every table, figures/ and run metadata
+│       └── …                     version 1 artefacts and figures/
+├── src/
+│   ├── sensor_record.py          the three series at native sampling, gaps explicit
+│   ├── time_alignment.py         rain and temperature lag scans of the sensor clock
+│   ├── label_qc.py               flow-meter audit of commands and uncommanded deliveries
+│   ├── controller.py             hysteresis law: identification, emulation, departures
+│   ├── evaluation.py             shared decision layer, pooled block-bootstrap statistics
+│   ├── forecast.py               onset-forecast benchmark
+│   ├── departure.py              probe-only watchdog and wetting detector
+│   ├── study.py                  runs the study end to end
+│   ├── study_figures.py          figures from the study artefacts
+│   ├── data_loader.py            sensor and weather loading, UTC merge, diurnal check
+│   ├── statistics.py             intervals and moving-block resampling
+│   ├── export.py                 artefacts and run provenance
+│   └── …                         version 1: features, validation, baselines, tuning,
+│                                 onset, sensitivity, evaluate_pipeline, figures,
+│                                 robustness study, models/
+└── tests/                        538 tests, including a small field simulator
+                                  (tests/synthetic.py) with known faults
+```
 
 ---
 
-# 14. Robustness study
+## 11. Reproducibility
 
-`src/robustness_experiment.py` — sensor-drift and packet-loss injection
-with MICE imputation and drift compensation. Reported as a robustness
-study, deliberately **outside** the main pipeline, because its injected
-drift is periodic and the models exploit that periodicity. See that
-module's docstring for the measured outcome and its caveats.
-
----
-
-# 15. Reproducibility
-
-* Fixed seeds; every model deterministic.
-* NASA POWER responses cached under `data/raw/`, with the coordinates in
-  the filename so a change of site cannot be masked by a stale cache.
-* `run_metadata.json` records the git commit **and whether the working
-  tree was dirty**. Results produced from uncommitted code are not
-  reproducible from that commit, and the file says so.
-* `data_provenance.yaml` documents sources, licences, the timezone
-  conversion, and the assumptions A1–A3.
+* Every model is deterministic and every bootstrap is seeded.
+* The weather is read from a frozen NASA POWER snapshot, so a re-run does not
+  depend on the live API.
+* `data/outputs/study/study_metadata.json` and `data/outputs/run_metadata.json`
+  record the git commit, whether the working tree was dirty, the package
+  versions and the settings of the run.
+* `tests/test_readme_consistency.py` pins the numbers in this README to the
+  artefacts.
 
 ---
 
-# 16. License
+## 12. License
 
-See `LICENCE`. The Mendeley dataset is CC BY 4.0; NASA POWER data are
-public domain.
+See `LICENCE`. The Mendeley dataset is CC BY 4.0; NASA POWER data are public
+domain.
 
 [![DOI](https://zenodo.org/badge/1278263631.svg)](https://doi.org/10.5281/zenodo.22826975)
-
-

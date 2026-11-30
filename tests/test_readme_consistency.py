@@ -1,235 +1,556 @@
-"""The README's headline numbers must match ``data/outputs/``.
+"""The README's numbers must match the artefacts that produce them.
 
 Why this file exists
 --------------------
-The README once quoted nested-CV deltas of −0.001 and −0.033 while the
+An earlier README quoted nested-CV deltas of −0.001 and −0.033 while the
 artefacts said +0.005 and −0.027. Nothing was wrong with the pipeline:
-the README had been written against an earlier run and never revisited
-after the episode-dominance rework changed those figures. A reviewer
-following the data-availability link would have found three numbers that
-disagreed with the manuscript.
-
-For a study whose central claim is reproducibility, that discrepancy
-reads worse than the arithmetic error it actually was — so the headline
-figures are now pinned to the files that produce them. Any future run
-that shifts a number fails here until the README is updated with it.
+the README had been written against an earlier run and never revisited.
+For a study whose central claim is reproducibility, that reads worse than
+the arithmetic slip it was, so every figure the README quotes is pinned
+here to the file it comes from. A re-run that moves a number fails until
+the README is updated with it.
 
 The tests parse the README rather than templating it, so the prose stays
-readable and reviewable in a diff. Each failure names both the claimed
-value and the artefact that contradicts it.
+readable and reviewable in a diff. Whitespace is collapsed before
+matching, so re-wrapping a paragraph never breaks a pattern. A printed
+number passes when it is a correct rounding of the artefact value at the
+precision it is printed with: ``0.338`` must be within 0.0005 of the
+truth, ``25 537`` within 0.5.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import List
 
 import pandas as pd
 import pytest
 
 README = Path("README.md")
 OUTPUTS = Path("data/outputs")
+STUDY = OUTPUTS / "study"
 
-#: README rounds to three decimals, so allow half a unit in the last
-#: place plus a margin for rounding direction.
-TOL = 1e-3
+#: A signed decimal, as printed (U+2212 for minus).
+N = r"([−+\-]?\d+(?:\.\d+)?)"
+#: An integer that may be grouped by thousands with spaces ("25 537").
+K = r"(\d{1,3}(?: \d{3})+|\d+)"
 
-
-@pytest.fixture(scope="module")
-def readme() -> str:
-    return README.read_text(encoding="utf-8")
-
-
-@pytest.fixture(scope="module")
-def results() -> pd.DataFrame:
-    return pd.read_csv(OUTPUTS / "results_summary.csv")
-
-
-@pytest.fixture(scope="module")
-def sensitivity() -> pd.DataFrame:
-    return pd.read_csv(OUTPUTS / "sensitivity_summary.csv")
+LEADS = (1, 3, 6)
+FAMILIES = ("logistic", "lightgbm", "xgboost")
+SETS = ("M", "MC", "MCW")
+LEARNED = tuple(f"{f}_{s}" for f in FAMILIES for s in SETS)
+TREES = tuple(m for m in LEARNED if not m.startswith("logistic"))
+LAW = "controller_margin"
 
 
-def _claimed(readme: str, pattern: str) -> float:
-    """Extract one number the README asserts, or fail describing the miss."""
-    match = re.search(pattern, readme)
+# ── Helpers ──────────────────────────────────────────────────────────
+
+
+def _value(printed: str) -> float:
+    return float(printed.replace(" ", "").replace("−", "-").replace("+", ""))
+
+
+def _rounds_to(printed: str, actual: float, scale: float = 1.0) -> bool:
+    """Whether *printed* is a correct rounding of ``actual * scale``."""
+    digits = printed.replace(" ", "")
+    decimals = len(digits.split(".")[1]) if "." in digits else 0
+    return abs(_value(printed) - actual * scale) <= 0.5 * 10 ** -decimals + 1e-9
+
+
+def _groups(text: str, pattern: str) -> List[str]:
+    """The groups of the one sentence *pattern* pins, or fail naming it."""
+    match = re.search(pattern, text)
     if match is None:
         pytest.fail(
-            f"README no longer contains the sentence this test pins.\n"
+            "README no longer contains the sentence this test pins.\n"
             f"Pattern: {pattern}\n"
-            f"Either restore the claim or update the test to the new wording."
+            "Restore the claim, or update the test to the new wording."
         )
-    return float(match.group(1).replace("−", "-").replace("–", "-"))
+    return list(match.groups())
 
 
-def _actual_mean(results: pd.DataFrame, model: str, metric: str) -> float:
-    return float(
-        results[(results.model == model) & (results.metric == metric)]
-        ["mean"].iloc[0]
+def _check(printed: str, actual: float, what: str, scale: float = 1.0) -> None:
+    assert _rounds_to(printed, actual, scale), (
+        f"README prints {printed} for {what}; the artefact gives "
+        f"{actual * scale:.6g}."
     )
 
 
-# ── Headline findings ────────────────────────────────────────────────
+def _pct(printed: str, share: float, what: str) -> None:
+    _check(printed, share, what, scale=100.0)
 
 
-class TestNestedCVDeltas:
-    """The claim that tuning does not rescue the tree models."""
+# ── Fixtures ─────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _nested_delta(model: str, results: pd.DataFrame) -> float:
-        nested = pd.read_csv(OUTPUTS / "nested_cv.csv")
-        tuned = float(nested[nested.model == model]["pr_auc"].mean())
-        return tuned - _actual_mean(results, model, "pr_auc")
 
-    def test_xgboost_delta(self, readme, results) -> None:
-        claimed = _claimed(readme, r"by ([+−-]?[0-9.]+)\s*\n?\s*\(XGBoost")
-        actual = self._nested_delta("xgboost", results)
-        assert claimed == pytest.approx(actual, abs=TOL), (
-            f"README claims nested-CV moves XGBoost PR-AUC by {claimed:+.4f}; "
-            f"nested_cv.csv and results_summary.csv give {actual:+.4f}."
+@pytest.fixture(scope="module")
+def text() -> str:
+    """The README with every run of whitespace collapsed to one space."""
+    return re.sub(r"\s+", " ", README.read_text(encoding="utf-8"))
+
+
+def _json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def study() -> SimpleNamespace:
+    scores = pd.read_csv(STUDY / "forecast_scores.csv")
+    return SimpleNamespace(
+        summary=_json(STUDY / "study_summary.json"),
+        clock=_json(STUDY / "time_alignment.json"),
+        qc=_json(STUDY / "label_qc_summary.json"),
+        law=_json(STUDY / "controller_law.json"),
+        departures=_json(STUDY / "departure_summary.json"),
+        metadata=_json(STUDY / "study_metadata.json"),
+        design=_json(STUDY / "forecast_design.json"),
+        scores=scores[scores["subset"] == "all"].set_index(["horizon", "model"]),
+        steady=scores[scores["subset"] == "steady"].set_index(["horizon", "model"]),
+        paired=pd.read_csv(STUDY / "forecast_paired.csv"),
+        fits=pd.read_csv(STUDY / "forecast_fits.csv"),
+        folds=pd.read_csv(STUDY / "forecast_folds.csv"),
+        by_qc=pd.read_csv(STUDY / "controller_departures_by_qc.csv"),
+        episodes=pd.read_csv(STUDY / "label_qc_episodes.csv",
+                             parse_dates=["open_time", "close_time"]),
+    )
+
+
+@pytest.fixture(scope="module")
+def v1() -> SimpleNamespace:
+    results = pd.read_csv(OUTPUTS / "results_summary.csv")
+    return SimpleNamespace(
+        results=results[results["metric"] == "pr_auc"].set_index("model")["mean"],
+        nested=pd.read_csv(OUTPUTS / "nested_cv.csv"),
+        ablation=pd.read_csv(OUTPUTS / "ablation.csv").set_index(["feature_set", "model"]),
+        onset=pd.read_csv(OUTPUTS / "onset_results.csv").set_index("model"),
+        metadata=_json(OUTPUTS / "run_metadata.json"),
+    )
+
+
+# ── 1–3. Findings, data and clock ────────────────────────────────────
+
+
+class TestClock:
+    @pytest.mark.parametrize("check, label", [("rain", "Rain → moisture rise"),
+                                              ("temperature", "Warming → reading change")])
+    def test_scan_row(self, text, study, check, label) -> None:
+        hours, lag, r0, r4, lo, hi = _groups(
+            text, rf"\| {re.escape(label)} \| {K} \| {N} h \| {N} \| {N} \| \[{N}, {N}\] \|")
+        c = study.clock[check]["contrast_utc_vs_local"]
+        assert _value(hours) == c["n_hours"]
+        assert _value(lag) == study.clock[check]["peak_lag_h"] == 0
+        assert c["lag_a"] == 0 and c["lag_b"] == -4
+        _check(r0, c["r_a"], f"{check} r at UTC")
+        _check(r4, c["r_b"], f"{check} r at the v1 offset")
+        _check(lo, c["ci_low"], f"{check} contrast CI low")
+        _check(hi, c["ci_high"], f"{check} contrast CI high")
+
+    def test_only_temperature_excludes_the_old_offset(self, study) -> None:
+        """The README says the rain contrast alone is not decisive."""
+        assert study.clock["rain"]["contrast_utc_vs_local"]["ci_low"] < 0
+        assert study.clock["temperature"]["contrast_utc_vs_local"]["ci_low"] > 0
+        assert study.clock["verdict"] == "utc"
+
+    def test_bootstrap_settings(self, text, study) -> None:
+        (n,) = _groups(text, rf"24-hour blocks and {K} replicates")
+        assert _value(n) == study.metadata["settings"]["n_bootstrap"]
+        assert study.design["config"]["block_hours"] == 24
+        assert study.metadata["git"]["dirty"] is False, (
+            "The study artefacts were produced from uncommitted code; "
+            "commit and re-run before quoting them."
         )
 
-    def test_lightgbm_delta(self, readme, results) -> None:
-        claimed = _claimed(readme, r"and ([+−-]?[0-9.]+) \(LightGBM")
-        actual = self._nested_delta("lightgbm", results)
-        assert claimed == pytest.approx(actual, abs=TOL), (
-            f"README claims nested-CV moves LightGBM PR-AUC by {claimed:+.4f}; "
-            f"the artefacts give {actual:+.4f}."
-        )
 
-    def test_sign_of_the_xgboost_delta_is_stated_correctly(
-        self, readme, results,
-    ) -> None:
-        """A sign error here would invert the paper's argument."""
-        claimed = _claimed(readme, r"by ([+−-]?[0-9.]+)\s*\n?\s*\(XGBoost")
-        actual = self._nested_delta("xgboost", results)
-        assert (claimed >= 0) == (actual >= 0)
+# ── 4. Labels ────────────────────────────────────────────────────────
 
 
-class TestOnsetNoSkill:
-    """The reference a reader compares the onset PR-AUC against."""
+class TestLabelAudit:
+    @pytest.mark.parametrize("label, cls", [("nominal", "nominal"), ("low flow", "low_flow"),
+                                            ("no flow", "no_flow")])
+    def test_class_table(self, text, study, label, cls) -> None:
+        n, hours, litres = _groups(
+            text, rf"\| {label} \| [^|]+ \| {K} \| {N} \| {K} \|")
+        ep = study.qc["episodes"]
+        assert _value(n) == ep["by_class"][cls]
+        _check(hours, ep["hours_by_class"][cls], f"{cls} hours")
+        _check(litres, ep["litres_by_class"][cls], f"{cls} litres")
 
-    def test_no_skill_matches_the_majority_baseline(self, readme) -> None:
-        claimed = _claimed(readme, r"against a no-skill ([0-9.]+)\. The threshold")
-        onset = pd.read_csv(OUTPUTS / "onset_results.csv")
-        actual = float(
-            onset[onset.model == "majority"]["pr_auc_mean"].iloc[0]
-        )
-        assert claimed == pytest.approx(actual, abs=TOL), (
-            f"README quotes an onset no-skill of {claimed}; the majority "
-            f"baseline in onset_results.csv scores {actual:.4f}. The "
-            f"no-skill reference must be the prevalence of the rows the "
-            f"metric was computed on."
-        )
+    def test_episode_counts_in_the_findings(self, text, study) -> None:
+        dry, n, low = _groups(
+            text, rf"{K} of the {K} commanded episodes delivered almost nothing and {K} more")
+        by = study.qc["episodes"]["by_class"]
+        assert (_value(dry), _value(n), _value(low)) == (
+            by["no_flow"], study.qc["episodes"]["n"], by["low_flow"])
 
-    def test_best_onset_score_matches(self, readme) -> None:
-        claimed = _claimed(readme, r"chance: PR-AUC ([0-9.]+)")
-        onset = pd.read_csv(OUTPUTS / "onset_results.csv")
-        actual = float(onset["pr_auc_mean"].max())
-        assert claimed == pytest.approx(actual, abs=TOL)
+    def test_commanded_hours_without_water(self, text, study) -> None:
+        hits = re.findall(rf"{K} of the {K} commanded hours \({N} %\) delivered less than {K} L", text)
+        assert len(hits) == 2, "both the findings and §4 state this figure"
+        ch = study.qc["commanded_hours"]
+        for dry, n, share, litres in hits:
+            assert _value(n) == ch["n"]
+            assert _value(dry) == round(ch["share_without_delivery"] * ch["n"])
+            _pct(share, ch["share_without_delivery"], "share of commanded hours without water")
+            assert _value(litres) == study.qc["config"]["hourly_min_delivery_l"]
 
-    def test_both_onset_rates_are_distinguished(self, readme) -> None:
-        """4.5 % and 5.3 % are both in the data and mean different things.
+    def test_uncommanded_water(self, text, study) -> None:
+        u = study.qc["uncommanded"]
+        litres, share, n = _groups(
+            text, rf"Meanwhile {K} L, {N} % of all metered water, arrived in {K} events")
+        _check(litres, u["litres"], "uncommanded litres")
+        _pct(share, u["share_of_metered_water"], "uncommanded share")
+        assert _value(n) == u["n_events"]
 
-        Quoting one without the other invites a reader who recomputes to
-        conclude the README is wrong.
-        """
-        assert "4.5 %" in readme
-        assert "5.3 %" in readme
+        n2, litres2, share2, total, responded = _groups(
+            text, rf"registered {K} deliveries with the valve closed, {K} L in all, "
+                  rf"which is {N} % of the {K} L metered over the record\. {K} of them")
+        assert _value(n2) == u["n_events"] and _value(responded) == u["n_with_moisture_response"]
+        _check(litres2, u["litres"], "uncommanded litres")
+        _pct(share2, u["share_of_metered_water"], "uncommanded share")
+        _check(total, study.qc["metered_litres_total"], "metered total")
 
+    def test_version_one_longest_episode_was_dry(self, text, study, v1) -> None:
+        hours, share, litres = _groups(
+            text, rf"longest \"irrigation episode\", {K} hours that supplied {N} % of its "
+                  rf"positive hours, is two back-to-back commands from 28 August to 2 "
+                  rf"September that delivered {K} L")
+        big = v1.metadata["episode_dominance"]["largest_episode"]
+        assert _value(hours) == big["duration_hours"]
+        _pct(share, big["share_of_design_matrix_positives"], "largest-episode share")
 
-class TestDominanceDropRange:
-    """The inflation attributable to the episode-dominated fold."""
-
-    @staticmethod
-    def _drops(sensitivity: pd.DataFrame, protocol: str) -> pd.Series:
-        block = sensitivity[
-            (sensitivity.protocol == protocol)
-            & (sensitivity.metric == "pr_auc")
-            & (sensitivity.subset == "excluding_episode_dominated")
+        hourly = pd.read_csv("data/processed/merged_hourly.csv", parse_dates=["timestamp"])
+        on = hourly["irrigation_event"].fillna(0).astype(int)
+        run_id = (on.diff().fillna(on.iloc[0]) != 0).cumsum()
+        runs = hourly[on == 1].groupby(run_id[on == 1])["timestamp"].agg(["min", "max", "size"])
+        longest = runs.loc[runs["size"].idxmax()]
+        assert longest["size"] == big["duration_hours"]
+        inside = study.episodes[
+            (study.episodes["open_time"] >= longest["min"])
+            & (study.episodes["open_time"] < longest["max"] + pd.Timedelta(hours=1))
         ]
-        return block["delta_vs_all_folds"].abs()
-
-    def test_range_spans_every_model(self, readme, sensitivity) -> None:
-        low = _claimed(readme, r"lowers PR-AUC by\s*\n?([0-9.]+)–[0-9.]+")
-        high = _claimed(readme, r"lowers PR-AUC by\s*\n?[0-9.]+–([0-9.]+)")
-        drops = self._drops(sensitivity, "main")
-
-        assert low == pytest.approx(drops.min(), abs=TOL), (
-            f"README's lower bound {low} does not match the smallest drop "
-            f"{drops.min():.4f} in sensitivity_summary.csv."
-        )
-        assert high == pytest.approx(drops.max(), abs=TOL), (
-            f"README's upper bound {high} does not match the largest drop "
-            f"{drops.max():.4f}. The range must cover all six models, not "
-            f"only those that happen to be discussed."
-        )
-
-    def test_range_covers_all_six_models(self, sensitivity) -> None:
-        assert len(self._drops(sensitivity, "main")) == 6
+        assert len(inside) == 2, "the run is two commands"
+        assert set(inside["qc_class"]) == {"no_flow"}
+        _check(litres, float(inside["delivered_l"].sum()), "litres in v1's longest run")
 
 
-class TestStableClaims:
-    """Figures that were already right, pinned so they stay right."""
+# ── 5. Controller ────────────────────────────────────────────────────
 
-    def test_threshold_baseline_pr_auc(self, readme, results) -> None:
-        claimed = _claimed(readme, r"threshold\s*\n?\s*baseline's ([0-9]+\.[0-9]+)")
-        actual = _actual_mean(results, "moisture_threshold", "pr_auc")
-        assert claimed == pytest.approx(actual, abs=TOL)
 
-    def test_positive_rate(self, readme) -> None:
-        claimed = _claimed(readme, r"positive rate \(([0-9.]+)\)")
-        metadata = json.loads(
-            (OUTPUTS / "run_metadata.json").read_text(encoding="utf-8")
-        )
-        assert claimed == pytest.approx(
-            metadata["dataset"]["positive_rate"], abs=TOL
-        )
+class TestController:
+    @pytest.mark.parametrize("label, key", [("Commissioning, before 9 August", "law_commissioning"),
+                                            ("Steady control, from 9 August", "law_steady")])
+    def test_set_points(self, text, study, label, key) -> None:
+        low, high = _groups(text, rf"\| {re.escape(label)} \| {N} \| {N} \|")
+        _check(low, study.law[key]["low"], f"{key} L")
+        _check(high, study.law[key]["high"], f"{key} U")
 
-    def test_design_matrix_size(self, readme) -> None:
-        metadata = json.loads(
-            (OUTPUTS / "run_metadata.json").read_text(encoding="utf-8")
-        )
-        assert f"{metadata['dataset']['n_rows']:,}".replace(",", " ") in readme
+    def test_steady_set_points_in_the_findings(self, text, study) -> None:
+        low, high = _groups(text, rf"From 9 August it opens at a reading of {N} and closes at {N}\.")
+        _check(low, study.law["law_steady"]["low"], "steady L")
+        _check(high, study.law["law_steady"]["high"], "steady U")
+        assert study.law["steady_from"].startswith("2022-08-09")
 
-    def test_largest_episode_share(self, readme) -> None:
-        claimed = _claimed(readme, r"supplies ([0-9.]+) %\s*\n?of all positive")
-        metadata = json.loads(
-            (OUTPUTS / "run_metadata.json").read_text(encoding="utf-8")
-        )
-        share = metadata["episode_dominance"]["largest_episode"][
-            "share_of_design_matrix_positives"
-        ]
-        assert claimed / 100 == pytest.approx(share, abs=TOL)
+    @pytest.mark.parametrize("label, kind", [("Openings", "open"), ("Closures", "close")])
+    def test_departure_table(self, text, study, label, kind) -> None:
+        on, early, late = _groups(text, rf"\| {label} \| {K} \| {K} \| {K} \|")
+        d = study.law["departures"]["steady"][kind]
+        assert (_value(on), _value(early), _value(late)) == (
+            d.get("on_law", 0), d.get("early", 0), d.get("late", 0))
 
-    def test_dominance_table_matches_folds_csv(self, readme) -> None:
-        """Every dominance value printed in §9 must come from folds.csv."""
-        folds = pd.read_csv(OUTPUTS / "folds.csv")
-        for _, row in folds.iterrows():
-            value = row["episode_dominance"]
-            if pd.isna(value):
-                continue
-            assert f"{value:.3f}" in readme, (
-                f"fold {int(row['fold'])} has dominance {value:.3f} in "
-                f"folds.csv but that value does not appear in the README "
-                f"table."
-            )
+    def test_findings_counts(self, text, study) -> None:
+        opens_on, opens, closes_on, closes, dry = _groups(
+            text, rf"{K} of {K} openings and {K} of {K} closures follow the law, and all {K} "
+                  rf"dry-line episodes were closed early")
+        d = study.law["departures"]["steady"]
+        assert _value(opens_on) == d["open"]["on_law"]
+        assert _value(opens) == sum(d["open"].values())
+        assert _value(closes_on) == d["close"]["on_law"]
+        assert _value(closes) == sum(d["close"].values())
+        q = study.by_qc[(study.by_qc["kind"] == "close") & (study.by_qc["qc_class"] == "no_flow")]
+        assert _value(dry) == int(q["early"].iloc[0])
 
-    def test_test_count(self, readme) -> None:
-        """The advertised suite size must match what pytest collects."""
-        import subprocess
+    def test_early_closures_by_class(self, text, study) -> None:
+        dry, low, low_n, nom, nom_n = _groups(
+            text, rf"All {K} no-flow episodes of the steady phase were closed early, as were "
+                  rf"{K} of the {K} low-flow ones and {K} of the {K} nominal ones")
+        c = study.by_qc[study.by_qc["kind"] == "close"].set_index("qc_class")
+        total = c[["early", "late", "on_law"]].sum(axis=1)
+        assert _value(dry) == c.loc["no_flow", "early"] == total["no_flow"]
+        assert (_value(low), _value(low_n)) == (c.loc["low_flow", "early"], total["low_flow"])
+        assert (_value(nom), _value(nom_n)) == (c.loc["nominal", "early"], total["nominal"])
 
-        claimed = int(
-            re.search(r"pytest -q\s+# ([0-9]+) tests", readme).group(1)
-        )
-        import sys
+    def test_commissioning_openings(self, text, study) -> None:
+        (n,) = _groups(text, rf"every one of the {K} openings fired above the steady")
+        d = study.law["departures"]["commissioning"]["open"]
+        assert _value(n) == d.get("early", 0) == sum(d.values())
 
-        collected = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "--collect-only"],
-            capture_output=True, text=True, check=False,
-        ).stdout
-        match = re.search(r"([0-9]+) tests collected", collected)
-        if match is None:
-            pytest.skip("could not determine the collected test count")
-        assert claimed == int(match.group(1))
+    def test_out_of_sample_emulation(self, text, study) -> None:
+        agree, kappa, matched, actual, error = _groups(
+            text, rf"agrees with the logged valve state {N} % of the time \(Cohen's κ = {N}\) "
+                  rf"and reproduces {K} of the {K} openings, with a median timing error of {N} min")
+        f = study.law["fidelity_out_of_sample"]
+        assert f["from"].startswith("2022-08-25")
+        _pct(agree, f["state_agreement"], "state agreement")
+        _check(kappa, f["cohen_kappa"], "Cohen's kappa")
+        assert (_value(matched), _value(actual)) == (f["open_matched"], f["open_n_actual"])
+        _check(error, f["open_median_abs_error_min"], "opening timing error")
+
+
+# ── 6. Forecast ──────────────────────────────────────────────────────
+
+
+class TestForecast:
+    @pytest.mark.parametrize("H", LEADS)
+    def test_results_table(self, text, study, H) -> None:
+        (n, pos, prev, clim, law, law_lo, law_hi, best, best_pr,
+         diff, d_lo, d_hi, p) = _groups(
+            text, rf"\| {H} h \| {K} \| {K} \({N} %\) \| {N} \| {N} \[{N}, {N}\] \| `(\w+)` \| "
+                  rf"{N} \| {N} \[{N}, {N}\] \| {N} \|")
+        f = study.summary["forecast"][f"H{H}"]
+        row = study.scores.loc[(H, "climatology")]
+        assert _value(n) == row["n"] and _value(pos) == row["n_positive"]
+        _pct(prev, f["prevalence"], f"prevalence at {H} h")
+        _check(clim, f["climatology_pr_auc"], f"climatology at {H} h")
+        _check(law, f["reference_pr_auc"], f"law PR-AUC at {H} h")
+        _check(law_lo, f["reference_pr_auc_ci"][0], f"law CI low at {H} h")
+        _check(law_hi, f["reference_pr_auc_ci"][1], f"law CI high at {H} h")
+        assert best == f["best_learned"]
+        _check(best_pr, f["best_learned_pr_auc"], f"best learned PR-AUC at {H} h")
+        _check(diff, f["best_learned_minus_reference"], f"learned − law at {H} h")
+        _check(d_lo, f["best_learned_minus_reference_ci"][0], f"difference CI low at {H} h")
+        _check(d_hi, f["best_learned_minus_reference_ci"][1], f"difference CI high at {H} h")
+        _check(p, f["best_learned_minus_reference_p"], f"p at {H} h")
+
+    def test_headline_in_the_findings(self, text, study) -> None:
+        laws = _groups(text, rf"the law reaches PR-AUC {N}, {N} and {N} at 1, 3 and 6 h")
+        gaps = _groups(text, rf"model at each lead scores {N}, {N} and {N} lower")
+        for H, law, gap in zip(LEADS, laws, gaps):
+            f = study.summary["forecast"][f"H{H}"]
+            _check(law, f["reference_pr_auc"], f"law PR-AUC at {H} h")
+            _check(gap, -f["best_learned_minus_reference"], f"gap to the law at {H} h")
+
+    def test_no_learned_model_beats_the_law(self, study) -> None:
+        for H in LEADS:
+            law = study.scores.loc[(H, LAW), "pr_auc"]
+            for model in LEARNED:
+                assert study.scores.loc[(H, model), "pr_auc"] < law, (H, model)
+            assert study.steady.loc[(H, LAW), "pr_auc"] > max(
+                study.steady.loc[(H, m), "pr_auc"] for m in LEARNED), H
+
+    def test_trees_are_significantly_worse_at_three_and_six_hours(self, text, study) -> None:
+        (bound,) = _groups(text, rf"score significantly lower \(paired bootstrap, \*p\* ≤ {N}\)")
+        vs = study.paired[(study.paired["model_b"] == LAW) & (study.paired["metric"] == "pr_auc")
+                          & study.paired["model_a"].isin(TREES) & study.paired["horizon"].isin([3, 6])]
+        assert len(vs) == 2 * len(TREES)
+        assert (vs["ci_high"] < 0).all() and (vs["p_value"] < 0.05).all()
+        _check(bound, float(vs["p_value"].max()), "largest p of the tree-vs-law contrasts")
+
+    def test_the_only_learned_advantage_is_calibration_at_six_hours(self, text, study) -> None:
+        diff, lo, hi = _groups(
+            text, rf"`logistic_MC` has the lower Brier score \({N}, 95 % CI \[{N}, {N}\]\)")
+        vs = study.paired[(study.paired["model_b"] == LAW) & study.paired["model_a"].isin(LEARNED)]
+        better_pr = vs[(vs["metric"] == "pr_auc") & (vs["ci_low"] > 0)]
+        better_brier = vs[(vs["metric"] == "brier") & (vs["ci_high"] < 0)]
+        assert better_pr.empty
+        assert list(zip(better_brier["horizon"], better_brier["model_a"])) == [(6, "logistic_MC")]
+        row = better_brier.iloc[0]
+        _check(diff, row["diff"], "Brier difference")
+        _check(lo, row["ci_low"], "Brier CI low")
+        _check(hi, row["ci_high"], "Brier CI high")
+
+    def test_weather_contrasts(self, text, study) -> None:
+        lo, hi = _groups(text, rf"changes PR-AUC by {N} to {N} across the three learners")
+        contrasts = [c for H in LEADS for c in study.summary["forecast"][f"H{H}"]["weather_contrasts"]]
+        assert len(contrasts) == 9
+        assert all(c["ci_low"] < 0 < c["ci_high"] for c in contrasts), "a contrast is significant"
+        _check(lo, min(c["diff"] for c in contrasts), "smallest weather contrast")
+        _check(hi, max(c["diff"] for c in contrasts), "largest weather contrast")
+
+    def test_weather_only_control(self, text, study) -> None:
+        groups = _groups(
+            text, rf"Weather and time of day alone score {N}, {N} and {N}, against "
+                  rf"climatology's {N}, {N} and {N}")
+        for H, wx, clim in zip(LEADS, groups[:3], groups[3:]):
+            f = study.summary["forecast"][f"H{H}"]
+            _check(wx, f["weather_only_pr_auc"], f"weather-only PR-AUC at {H} h")
+            _check(clim, f["climatology_pr_auc"], f"climatology at {H} h")
+
+    def test_event_scores(self, text, study) -> None:
+        (n,) = _groups(text, rf"The test period holds {K} openings")
+        law = _groups(text, rf"the law warns of {N} %, {N} % and {N} % of them at 1, 3 and 6 h, "
+                            rf"with {N}, {N} and {N} false alarms per 24 decision hours")
+        best = _groups(text, rf"warn of more openings, {N} %, {N} % and {N} %, .*? false alarms "
+                             rf"\({N}, {N} and {N}\)")
+        for k, H in enumerate(LEADS):
+            r = study.scores.loc[(H, LAW)]
+            b = study.scores.loc[(H, study.summary["forecast"][f"H{H}"]["best_learned"])]
+            assert _value(n) == r["n_events"] == b["n_events"]
+            _pct(law[k], r["event_recall"], f"law event recall at {H} h")
+            _check(law[3 + k], r["false_alarms_per_day"], f"law false alarms at {H} h")
+            _pct(best[k], b["event_recall"], f"best learned event recall at {H} h")
+            _check(best[3 + k], b["false_alarms_per_day"], f"best learned false alarms at {H} h")
+            assert 2.5 <= b["false_alarms_per_day"] / r["false_alarms_per_day"] <= 6.5
+
+    def test_training_positives(self, text, study) -> None:
+        lo, hi = _groups(text, rf"At 1 h the learned models train on {K} to {K} positive hours")
+        fits = study.fits[(study.fits["horizon"] == 1) & study.fits["model"].isin(LEARNED)]
+        assert (_value(lo), _value(hi)) == (fits["train_positives"].min(), fits["train_positives"].max())
+
+    def test_fold_count(self, text, study) -> None:
+        words = {"Seven": 7, "Six": 6, "Eight": 8}
+        (count,) = _groups(text, r"(\w+) weekly test blocks from 1 August")
+        assert words.get(count) == len(study.folds)
+
+
+# ── 7. Departures ────────────────────────────────────────────────────
+
+
+class TestDepartures:
+    def test_watchdog(self, text, study) -> None:
+        w = study.departures["watchdog"]
+        cfg = study.departures["config"]
+        default, history, median = _groups(
+            text, rf"\({K} min until (\w+) responses have been seen\).*? its median is {K} min")
+        assert _value(default) == cfg["default_wait_min"]
+        assert {"five": 5}.get(history) == cfg["min_history"]
+        _check(median, w["median_wait_min"], "median wait")
+        det, n, dry, low, low_n, fa, nom = _groups(
+            text, rf"detects {K} of the {K} faulty episodes: all {K} no-flow episodes that stayed "
+                  rf"open longer than their wait, and {K} of the {K} such low-flow ones\. It alarms "
+                  rf"on {K} of the {K} nominal episodes")
+        c = w["by_class"]
+        assert (_value(det), _value(n)) == (w["detected"], w["n_faults"])
+        assert _value(dry) == c["no_flow"]["alarms"] == c["no_flow"]["eligible"]
+        assert (_value(low), _value(low_n)) == (c["low_flow"]["alarms"], c["low_flow"]["eligible"])
+        assert (_value(fa), _value(nom)) == (w["false_alarms"], w["n_nominal"])
+        hours, after, below = _groups(
+            text, rf"were open for {N} h, of which {N} h came after the alarm would have fired, "
+                  rf"and the reading sat at or below the lower set point for {N} h")
+        _check(hours, w["fault_hours"], "fault hours")
+        _check(after, w["avoidable_fault_hours"], "fault hours after the alarm")
+        _check(below, study.departures["fault_hours_at_or_below_lower_setpoint"], "hours below L")
+
+    def test_watchdog_in_the_findings(self, text, study) -> None:
+        w = study.departures["watchdog"]
+        det, n, dry, fa, nom = _groups(
+            text, rf"detects {K} of the {K} faulty episodes, including all {K} dry-line episodes "
+                  rf"that ran past its wait, and alarms on {K} of the {K} nominal ones")
+        assert (_value(det), _value(n), _value(dry)) == (
+            w["detected"], w["n_faults"], w["by_class"]["no_flow"]["alarms"])
+        assert (_value(fa), _value(nom)) == (w["false_alarms"], w["n_nominal"])
+
+    def test_wetting_detector(self, text, study) -> None:
+        wt = study.departures["wetting"]
+        cfg = study.departures["config"]
+        window, guard = _groups(
+            text, rf"rises by two steps within {K} min, except in the {K} min after a commanded")
+        assert _value(window) == cfg["wetting_window_min"] and cfg["wetting_steps"] == 2
+        assert _value(guard) == cfg["guard_after_close_min"]
+        (n, resp, det, recall, l_det, l_tot, minutes) = _groups(
+            text, rf"Of the {K} uncommanded deliveries, {K} reached the probe, and the detector "
+                  rf"finds {K} of those \({N} %\), carrying {K} of the {K} L, with a median of "
+                  rf"{K} min")
+        assert (_value(n), _value(resp), _value(det)) == (
+            wt["n_uncommanded_events"], wt["n_with_moisture_response"], wt["detected_responding"])
+        assert wt["detected_all"] == wt["detected_responding"]
+        _pct(recall, wt["recall_responding"], "wetting recall")
+        _check(l_det, wt["litres_detected"], "litres detected")
+        _check(l_tot, wt["litres_total"], "uncommanded litres")
+        _check(minutes, wt["median_minutes_to_alarm"], "minutes to alarm")
+        alarms, metered, rain, none, per_day = _groups(
+            text, rf"It raises {K} alarms: {K} explained by metered water, {K} by rain and {K} by "
+                  rf"neither, which is {N} unexplained alarms per day")
+        e = wt["alarms_by_explanation"]
+        assert (_value(alarms), _value(metered), _value(rain), _value(none)) == (
+            wt["n_alarms"], e.get("metered", 0), e.get("rain", 0), e.get("none", 0))
+        _check(per_day, wt["unexplained_alarms_per_day"], "unexplained alarms per day")
+
+    def test_wetting_in_the_findings(self, text, study) -> None:
+        wt = study.departures["wetting"]
+        det, resp, per_day = _groups(
+            text, rf"finds {K} of the {K} uncommanded deliveries that reached the probe, with {N} "
+                  rf"unexplained alarms per day")
+        assert (_value(det), _value(resp)) == (wt["detected_responding"], wt["n_with_moisture_response"])
+        _check(per_day, wt["unexplained_alarms_per_day"], "unexplained alarms per day")
+
+
+# ── 9. Version 1 on the UTC clock ────────────────────────────────────
+
+
+class TestVersionOne:
+    @pytest.mark.parametrize("label, model", [("Moisture threshold", "moisture_threshold"),
+                                              ("Logistic regression", "logistic"),
+                                              ("XGBoost", "xgboost"), ("LightGBM", "lightgbm")])
+    def test_rerun_column(self, text, v1, label, model) -> None:
+        _, utc = _groups(text, rf"\| {label} \| {N} \| {N} \|")
+        _check(utc, v1.results[model], f"version 1 PR-AUC of {model}")
+
+    def test_the_rule_does_not_read_weather(self, text, v1) -> None:
+        """Its PR-AUC must be the same under both clocks."""
+        shifted, utc = _groups(text, r"\| Moisture threshold \| " + N + r" \| " + N + r" \|")
+        assert shifted == utc
+
+    def test_nested_cv_deltas(self, text, v1) -> None:
+        xgb, lgbm = _groups(text, rf"Nested cross-validation moves PR-AUC by {N} \(XGBoost\) and "
+                                  rf"{N} \(LightGBM\)")
+        for printed, model in ((xgb, "xgboost"), (lgbm, "lightgbm")):
+            tuned = float(v1.nested[v1.nested["model"] == model]["pr_auc"].mean())
+            delta = tuned - v1.results[model]
+            _check(printed, delta, f"nested-CV delta of {model}")
+            assert (_value(printed) >= 0) == (delta >= 0), "the sign inverts the argument"
+            assert tuned < v1.results["moisture_threshold"]
+
+    def test_weather_ablation(self, text, v1) -> None:
+        la, lb, xa, xb = _groups(
+            text, rf"lowers logistic regression's PR-AUC from {N} to {N} and leaves XGBoost at "
+                  rf"{N} → {N}")
+        ab = v1.ablation
+        _check(la, ab.loc[("A", "logistic"), "pr_auc_mean"], "logistic set A")
+        _check(lb, ab.loc[("B", "logistic"), "pr_auc_mean"], "logistic set B")
+        _check(xa, ab.loc[("A", "xgboost"), "pr_auc_mean"], "xgboost set A")
+        _check(xb, ab.loc[("B", "xgboost"), "pr_auc_mean"], "xgboost set B")
+        lo, hi = _groups(text, rf"Weather alone sits at ROC-AUC {N}–{N}")
+        e = ab.loc["E", "roc_auc_mean"]
+        _check(lo, e.min(), "weather-only ROC-AUC low")
+        _check(hi, e.max(), "weather-only ROC-AUC high")
+
+    def test_onset(self, text, v1) -> None:
+        best, no_skill = _groups(text, rf"the threshold rule scores PR-AUC {N} against a no-skill {N}")
+        assert v1.onset["pr_auc_mean"].idxmax() == "moisture_threshold"
+        _check(best, v1.onset["pr_auc_mean"].max(), "best onset PR-AUC")
+        _check(no_skill, v1.onset.loc["majority", "pr_auc_mean"], "onset no-skill")
+
+    def test_design_matrix(self, text, v1) -> None:
+        n, rate, hours, share = _groups(
+            text, rf"The design matrix is {K} hours with a positive rate of {N}, and its "
+                  rf"{K}-hour dry-line run supplies {N} % of the positive hours")
+        d = v1.metadata["dataset"]
+        big = v1.metadata["episode_dominance"]["largest_episode"]
+        assert _value(n) == d["n_rows"]
+        _check(rate, d["positive_rate"], "positive rate")
+        assert _value(hours) == big["duration_hours"]
+        _pct(share, big["share_of_design_matrix_positives"], "largest-episode share")
+
+    def test_rerun_recorded_a_clean_commit(self, v1) -> None:
+        assert v1.metadata["git"]["dirty"] is False
+
+
+# ── The suite itself ─────────────────────────────────────────────────
+
+
+def test_test_count(text) -> None:
+    """Both places that advertise the suite size must match what pytest collects."""
+    claims = {int(n) for n in re.findall(r"pytest -q # ([0-9]+) tests", text)}
+    claims |= {int(n) for n in re.findall(r"tests/ ([0-9]+) tests,", text)}
+    collected = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--collect-only", "-p", "no:cacheprovider"],
+        capture_output=True, text=True, check=False,
+    ).stdout
+    match = re.search(r"([0-9]+) tests collected", collected)
+    if match is None:
+        pytest.skip("could not determine the collected test count")
+    assert claims == {int(match.group(1))}
