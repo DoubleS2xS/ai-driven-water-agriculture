@@ -1,0 +1,77 @@
+{
+  "config": {
+    "response_steps": 2,
+    "wait_grid_min": [
+      30,
+      40,
+      50,
+      60,
+      75,
+      90,
+      120,
+      180,
+      240
+    ],
+    "default_wait_min": 60.0,
+    "wait_factor": 2.0,
+    "min_history": 5,
+    "wetting_steps": 2,
+    "wetting_window_min": 60.0,
+    "guard_after_close_min": 90.0,
+    "merge_min": 120.0,
+    "match_after_end_min": 90.0,
+    "rain_window_h": 3.0,
+    "rain_min_mm": 1.0
+  },
+  "watchdog": {
+    "n_faults": 18,
+    "n_faults_open_longer_than_wait": 15,
+    "detected": 12,
+    "detection_rate": 0.6666666666666666,
+    "detection_rate_eligible": 0.8,
+    "n_nominal": 41,
+    "false_alarms": 4,
+    "false_alarm_rate": 0.0975609756097561,
+    "fault_hours": 307.61333333333334,
+    "avoidable_fault_hours": 287.0925,
+    "median_wait_min": 57.06666666666667,
+    "by_class": {
+      "low_flow": {
+        "n": 8,
+        "eligible": 7,
+        "alarms": 4
+      },
+      "no_flow": {
+        "n": 10,
+        "eligible": 8,
+        "alarms": 8
+      },
+      "nominal": {
+        "n": 41,
+        "eligible": 20,
+        "alarms": 4
+      }
+    }
+  },
+  "fault_hours_at_or_below_lower_setpoint": 193.3686111111111,
+  "lower_setpoint": 70.61,
+  "wetting": {
+    "n_uncommanded_events": 35,
+    "n_with_moisture_response": 24,
+    "detected_all": 22,
+    "recall_all": 0.6285714285714286,
+    "detected_responding": 22,
+    "recall_responding": 0.9166666666666666,
+    "litres_detected": 22586.9,
+    "litres_total": 25536.7,
+    "median_minutes_to_alarm": 34.53333333333333,
+    "n_alarms": 28,
+    "alarms_by_explanation": {
+      "metered": 18,
+      "none": 6,
+      "rain": 4
+    },
+    "unexplained_alarms_per_day": 0.08955445105833701
+  },
+  "record_days": 66.99834490740741
+}

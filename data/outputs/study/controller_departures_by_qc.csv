@@ -1,0 +1,7 @@
+kind,qc_class,early,late,on_law
+close,low_flow,3,0,3
+close,no_flow,7,0,0
+close,nominal,1,0,29
+open,low_flow,0,1,5
+open,no_flow,0,2,5
+open,nominal,0,1,29

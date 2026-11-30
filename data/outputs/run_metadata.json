@@ -1,30 +1,30 @@
 {
-  "generated_utc": "2026-08-19T23:45:22+00:00",
+  "generated_utc": "2026-11-30T16:18:00+00:00",
   "git": {
-    "commit": "8c9e5d1ec39b4934ecc0177e62aa33af976a1bf7",
-    "branch": "main",
+    "commit": "0b320c97c14402d6f411749f54af3152d4218e9f",
+    "branch": "v2-controller-study",
     "dirty": false,
-    "untracked_files": 3
+    "untracked_files": 40
   },
   "environment": {
-    "platform": "macOS-14.4.1-arm64-arm-64bit",
-    "python_executable": "/Users/doubles/Desktop/GITHUB PROJECTS/ai-driven-water-agriculture/.venv/bin/python",
-    "python": "3.12.0",
+    "platform": "Linux-6.18.44-fc-v880-x86_64-with-glibc2.39",
+    "python_executable": "/opt/venv/bin/python",
+    "python": "3.12.3",
     "numpy": "2.0.2",
     "pandas": "2.3.3",
-    "scipy": "1.18.0",
+    "scipy": "1.18.1",
     "sklearn": "1.5.0",
     "xgboost": "2.1.0",
     "lightgbm": "4.4.0",
-    "shap": "0.52.0"
+    "shap": "0.54.1"
   },
   "dataset": {
     "n_rows": 1313,
     "n_features": 40,
     "positive_rate": 0.2361005331302361,
     "n_positive": 310,
-    "start_utc": "2022-07-13 04:00:00",
-    "end_utc": "2022-09-17 03:00:00"
+    "start_utc": "2022-07-13 00:00:00",
+    "end_utc": "2022-09-16 23:00:00"
   },
   "protocol": {
     "seeds": [
@@ -70,12 +70,12 @@
     }
   },
   "site": {
-    "latitude": -25.31,
-    "longitude": -57.39,
-    "site_name": "Areguá, Central Department, Paraguay",
+    "latitude": -25.38,
+    "longitude": -57.35,
+    "site_name": "Itaguá, Central Department, Paraguay",
     "country": "Paraguay",
     "crop": "strawberry",
-    "mendeley_utc_offset_hours": -4.0
+    "mendeley_utc_offset_hours": 0.0
   },
   "episode_dominance": {
     "threshold": 0.5,

@@ -1,0 +1,97 @@
+{
+  "quantisation_step": 0.41,
+  "steady_from": "2022-08-09T00:00:00",
+  "law_all_data": {
+    "low": 70.61,
+    "high": 76.73
+  },
+  "law_commissioning": {
+    "low": 71.84,
+    "high": 76.73
+  },
+  "law_steady": {
+    "low": 70.61,
+    "high": 77.14
+  },
+  "law_identified_before": {
+    "until": "2022-08-25T00:00:00",
+    "low": 70.61,
+    "high": 78.16499999999999
+  },
+  "fidelity_steady_in_sample": {
+    "n_samples": 10372,
+    "state_agreement": 0.8441959120709602,
+    "cohen_kappa": 0.6701567301192171,
+    "open_n_actual": 43,
+    "open_n_simulated": 32,
+    "open_matched": 29,
+    "open_recall": 0.6744186046511628,
+    "open_precision": 0.90625,
+    "open_median_abs_error_min": 10.0,
+    "close_n_actual": 43,
+    "close_n_simulated": 31,
+    "close_matched": 30,
+    "close_recall": 0.6976744186046512,
+    "close_precision": 0.967741935483871,
+    "close_median_abs_error_min": 10.0
+  },
+  "fidelity_out_of_sample": {
+    "from": "2022-08-25T00:00:00",
+    "n_samples": 5811,
+    "state_agreement": 0.7577009120633281,
+    "cohen_kappa": 0.5295752423709593,
+    "open_n_actual": 23,
+    "open_n_simulated": 13,
+    "open_matched": 11,
+    "open_recall": 0.4782608695652174,
+    "open_precision": 0.8461538461538461,
+    "open_median_abs_error_min": 5.0,
+    "close_n_actual": 23,
+    "close_n_simulated": 12,
+    "close_matched": 11,
+    "close_recall": 0.4782608695652174,
+    "close_precision": 0.9166666666666666,
+    "close_median_abs_error_min": 10.0
+  },
+  "fidelity_commissioning_with_steady_law": {
+    "n_samples": 7055,
+    "state_agreement": 0.9569099929128277,
+    "cohen_kappa": 0.5710421017640961,
+    "open_n_actual": 16,
+    "open_n_simulated": 0,
+    "open_matched": 0,
+    "open_recall": 0.0,
+    "open_precision": null,
+    "open_median_abs_error_min": null,
+    "close_n_actual": 16,
+    "close_n_simulated": 1,
+    "close_matched": 0,
+    "close_recall": 0.0,
+    "close_precision": 0.0,
+    "close_median_abs_error_min": null
+  },
+  "n_openings": 59,
+  "openings_at_lower_setpoint": 33,
+  "departures": {
+    "commissioning": {
+      "close": {
+        "early": 6,
+        "late": 1,
+        "on_law": 9
+      },
+      "open": {
+        "early": 16
+      }
+    },
+    "steady": {
+      "close": {
+        "early": 11,
+        "on_law": 32
+      },
+      "open": {
+        "late": 4,
+        "on_law": 39
+      }
+    }
+  }
+}

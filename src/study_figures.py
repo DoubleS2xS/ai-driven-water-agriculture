@@ -269,12 +269,23 @@ def fig_watchdog(study: Path, out: Path) -> None:
     d = json.loads((study / "departure_summary.json").read_text())["watchdog"]
     fig, ax = plt.subplots(figsize=(6.4, 3.4))
     ax.plot(c["wait_min"], c["detection_rate"], color=SLOT[0], lw=2, marker="o", ms=4,
-            markeredgecolor="white", markeredgewidth=1.5, label="Faults detected (of 18)")
+            markeredgecolor="white", markeredgewidth=1.5,
+            label=f"Faults detected (of {d['n_faults']}), fixed wait")
     ax.plot(c["wait_min"], c["false_alarm_rate"], color=SLOT[1], lw=2, marker="o", ms=4,
-            markeredgecolor="white", markeredgewidth=1.5, label="Nominal episodes alarmed (of 41)")
+            markeredgecolor="white", markeredgewidth=1.5,
+            label=f"Nominal episodes alarmed (of {d['n_nominal']}), fixed wait")
+    # The operating point: each episode waits twice the median response
+    # time of the episodes before it, so it sits off the fixed-wait curves.
     w = d["median_wait_min"]
     ax.axvline(w, color=AXIS, lw=1)
-    ax.annotate(f"wait learned from the probe\n≈ {w:.0f} min: {d['detected']} faults, {d['false_alarms']} false alarms",
+    for rate, colour in ((d["detection_rate"], SLOT[0]), (d["false_alarm_rate"], SLOT[1])):
+        ax.plot([w], [rate], ls="none", marker="D", ms=7, color=colour,
+                markeredgecolor="white", markeredgewidth=1.5, zorder=5)
+    ax.plot([], [], ls="none", marker="D", ms=7, color=INK2, markeredgecolor="white",
+            label="Wait learned per episode from the probe")
+    ax.annotate(f"learned wait, median ≈ {w:.0f} min:\n"
+                f"{d['detected']} of {d['n_faults']} faults, "
+                f"{d['false_alarms']} of {d['n_nominal']} nominal alarmed",
                 (w, 0.9), xytext=(8, 0), textcoords="offset points", fontsize=8, color=INK, va="center")
     ax.set_xlabel("Watchdog wait W after opening (min)")
     ax.set_ylabel("Share of episodes")

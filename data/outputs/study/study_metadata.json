@@ -1,0 +1,39 @@
+{
+  "generated_utc": "2026-11-30T16:16:36+00:00",
+  "git": {
+    "commit": "0b320c97c14402d6f411749f54af3152d4218e9f",
+    "branch": "v2-controller-study",
+    "dirty": false,
+    "untracked_files": 25
+  },
+  "packages": {
+    "python": "3.12.3",
+    "numpy": "2.0.2",
+    "pandas": "2.3.3",
+    "scipy": "1.18.1",
+    "sklearn": "1.5.0",
+    "xgboost": "2.1.0",
+    "lightgbm": "4.4.0",
+    "shap": "0.54.1"
+  },
+  "settings": {
+    "n_bootstrap": 2000,
+    "steady_from": "2022-08-09T00:00:00",
+    "law_split": "2022-08-25T00:00:00",
+    "mendeley_utc_offset_hours": 0.0,
+    "weather_snapshot": "data/raw/nasa_power_hourly_utc_-25.38_-57.35_20220711_20220917.csv",
+    "site": {
+      "name": "Itaguá, Central Department, Paraguay",
+      "latitude": -25.38,
+      "longitude": -57.35
+    }
+  },
+  "timings_s": {
+    "clock": 0.5,
+    "labels": 0.2,
+    "controller": 0.1,
+    "forecast": 279.6,
+    "departures": 0.1,
+    "total": 284.1
+  }
+}

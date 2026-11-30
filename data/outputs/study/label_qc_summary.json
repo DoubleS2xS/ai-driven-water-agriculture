@@ -1,0 +1,81 @@
+{
+  "config": {
+    "tail_minutes": 10.0,
+    "no_flow_rate_l_per_h": 30.0,
+    "nominal_rate_l_per_h": 350.0,
+    "flowing_increment_l": 2.0,
+    "guard_minutes": 15.0,
+    "merge_minutes": 30.0,
+    "min_event_volume_l": 50.0,
+    "response_window_h": 1.0,
+    "response_steps": 2,
+    "rain_min_mm": 1.0,
+    "hourly_min_delivery_l": 20.0
+  },
+  "episodes": {
+    "n": 59,
+    "by_class": {
+      "nominal": 41,
+      "no_flow": 10,
+      "low_flow": 8
+    },
+    "hours_by_class": {
+      "low_flow": 47.59,
+      "no_flow": 260.03,
+      "nominal": 51.42
+    },
+    "litres_by_class": {
+      "low_flow": 7049.7,
+      "no_flow": 507.5,
+      "nominal": 41025.7
+    },
+    "no_flow_but_moisture_rose": {
+      "rain": 2,
+      "unmetered": 1
+    },
+    "spanning_a_logging_gap": 3
+  },
+  "commanded_hours": {
+    "n": 333,
+    "by_state": {
+      "no_flow": 202,
+      "nominal": 75,
+      "low_flow": 56
+    },
+    "share_no_flow": 0.6066,
+    "share_without_delivery": 0.7147
+  },
+  "uncommanded": {
+    "n_events": 35,
+    "litres": 25536.7,
+    "share_of_metered_water": 0.3213,
+    "n_with_moisture_response": 24,
+    "start_hour_local_counts": {
+      "1": 1,
+      "4": 1,
+      "5": 3,
+      "6": 4,
+      "7": 5,
+      "8": 1,
+      "9": 3,
+      "11": 1,
+      "13": 1,
+      "14": 5,
+      "15": 5,
+      "16": 3,
+      "17": 2
+    }
+  },
+  "metered_litres_total": 79479.9,
+  "hours": {
+    "n": 1608,
+    "by_state": {
+      "idle": 1076,
+      "no_flow": 203,
+      "gap": 137,
+      "nominal": 80,
+      "uncommanded": 56,
+      "low_flow": 56
+    }
+  }
+}
