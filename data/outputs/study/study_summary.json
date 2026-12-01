@@ -144,7 +144,31 @@
           "p_value": 0.754
         }
       ],
-      "weather_only_pr_auc": 0.06121275633138518
+      "weather_only_pr_auc": 0.06121275633138518,
+      "null_control": {
+        "n_replicates": 50,
+        "null_prevalence_median": 0.04020100502512563,
+        "reference_null_median": 0.040604604727171555,
+        "reference_null_q975": 0.06421381843063884,
+        "reference_p": 0.0196078431372549,
+        "reference_p_excess": 0.0196078431372549,
+        "best_learned_null_median": 0.04121165793732827,
+        "best_learned_null_q975": 0.08014350337347553,
+        "best_learned_p": 0.0196078431372549,
+        "best_learned_p_excess": 0.0196078431372549,
+        "highest_null_q975": 0.08376744771774933,
+        "highest_null_q975_model": "xgboost_MCW",
+        "null_excess_median_range": [
+          -0.0022599142572383574,
+          0.002069286763184644
+        ],
+        "law_and_learned_largest_null_pr_auc": 0.10904533766720376,
+        "law_and_learned_smallest_real_pr_auc": 0.21270162992150277,
+        "law_and_learned_above_null": 11,
+        "n_law_and_learned": 11,
+        "models_above_null": 12,
+        "n_models": 13
+      }
     },
     "H3": {
       "prevalence": 0.1620253164556962,
@@ -190,7 +214,31 @@
           "p_value": 0.181
         }
       ],
-      "weather_only_pr_auc": 0.18012855070631106
+      "weather_only_pr_auc": 0.18012855070631106,
+      "null_control": {
+        "n_replicates": 50,
+        "null_prevalence_median": 0.1208860759493671,
+        "reference_null_median": 0.11923191661191099,
+        "reference_null_q975": 0.1686631067325468,
+        "reference_p": 0.0196078431372549,
+        "reference_p_excess": 0.0196078431372549,
+        "best_learned_null_median": 0.11404243133137923,
+        "best_learned_null_q975": 0.18268988937784109,
+        "best_learned_p": 0.0196078431372549,
+        "best_learned_p_excess": 0.0196078431372549,
+        "highest_null_q975": 0.19338594944255033,
+        "highest_null_q975_model": "logistic_M",
+        "null_excess_median_range": [
+          -0.012842626285343023,
+          -0.004864234458586414
+        ],
+        "law_and_learned_largest_null_pr_auc": 0.241878584348314,
+        "law_and_learned_smallest_real_pr_auc": 0.29972355897481495,
+        "law_and_learned_above_null": 11,
+        "n_law_and_learned": 11,
+        "models_above_null": 12,
+        "n_models": 13
+      }
     },
     "H6": {
       "prevalence": 0.3239795918367347,
@@ -236,7 +284,31 @@
           "p_value": 0.511
         }
       ],
-      "weather_only_pr_auc": 0.3796541998021467
+      "weather_only_pr_auc": 0.3796541998021467,
+      "null_control": {
+        "n_replicates": 50,
+        "null_prevalence_median": 0.24234693877551022,
+        "reference_null_median": 0.23728758989561324,
+        "reference_null_q975": 0.30551965209024295,
+        "reference_p": 0.0196078431372549,
+        "reference_p_excess": 0.0196078431372549,
+        "best_learned_null_median": 0.22612335965143043,
+        "best_learned_null_q975": 0.33455949216897857,
+        "best_learned_p": 0.0196078431372549,
+        "best_learned_p_excess": 0.0196078431372549,
+        "highest_null_q975": 0.3605814146160387,
+        "highest_null_q975_model": "logistic_M",
+        "null_excess_median_range": [
+          -0.028800281721333226,
+          -0.011270961274520777
+        ],
+        "law_and_learned_largest_null_pr_auc": 0.395637222063265,
+        "law_and_learned_smallest_real_pr_auc": 0.4895249121878942,
+        "law_and_learned_above_null": 11,
+        "n_law_and_learned": 11,
+        "models_above_null": 13,
+        "n_models": 13
+      }
     }
   },
   "departures": {

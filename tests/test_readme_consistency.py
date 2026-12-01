@@ -406,6 +406,32 @@ class TestForecast:
         assert words.get(count) == len(study.folds)
 
 
+class TestNegativeControl:
+    def test_null_control(self, text, study) -> None:
+        (reps,) = _groups(text, rf"re-run {K} times on labels rolled circularly in time")
+        lo, hi = _groups(text, rf"median excess of PR-AUC over prevalence {N} to {N}")
+        largest = _groups(text, rf"reaches on shifted labels is {N}, {N} and {N} at 1, 3 and 6 h, "
+                                rf"against real scores of at least {N}, {N} and {N}")
+        (p,) = _groups(text, rf"each has p = {N} on the excess over prevalence")
+        prev = _groups(text, rf"makes the test hours rarer \({N}, {N} and {N} against {N}, {N} and {N}\)")
+        summary = pd.read_csv(STUDY / "forecast_null_summary.csv")
+        fitted = summary[~summary["model"].isin(["climatology", "lightgbm_CW"])]
+        floor = 1 / (_value(reps) + 1)  # the CSV keeps six significant digits
+        assert ((fitted["p_value_excess"] - floor).abs() < 1e-6).all(), "a fitted model reaches its null"
+        _check(p, floor, "smallest attainable p-value")
+        for k, H in enumerate(LEADS):
+            f = study.summary["forecast"][f"H{H}"]
+            nc = f["null_control"]
+            assert nc["n_replicates"] == _value(reps)
+            _check(largest[k], nc["law_and_learned_largest_null_pr_auc"], f"largest null PR-AUC at {H} h")
+            _check(largest[3 + k], nc["law_and_learned_smallest_real_pr_auc"], f"smallest real PR-AUC at {H} h")
+            _check(prev[k], nc["null_prevalence_median"], f"null prevalence at {H} h")
+            _check(prev[3 + k], f["prevalence"], f"test prevalence at {H} h")
+        ranges = [study.summary["forecast"][f"H{H}"]["null_control"]["null_excess_median_range"] for H in LEADS]
+        _check(lo, min(r[0] for r in ranges), "lowest median null excess")
+        _check(hi, max(r[1] for r in ranges), "highest median null excess")
+
+
 # ── 7. Departures ────────────────────────────────────────────────────
 
 

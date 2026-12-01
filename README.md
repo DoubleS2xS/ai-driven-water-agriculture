@@ -51,7 +51,8 @@ still runs, and §9 explains what changed and why its question is superseded.
    reaches PR-AUC 0.338, 0.641 and 0.782 at 1, 3 and 6 h. The best learned
    model at each lead scores 0.032, 0.076 and 0.038 lower, and at 3 h and 6 h
    every tree ensemble is significantly worse than the law. Weather adds
-   nothing at any lead, and weather alone scores at climatology (§6).
+   nothing at any lead, and weather alone scores at climatology. On labels
+   shifted in time every model falls to the no-skill level (§6).
 5. **The probe alone catches dry-line faults within about an hour, and most
    uncommanded watering within about half an hour.** A watchdog that waits
    twice the usual response time detects 12 of the 18 faulty episodes,
@@ -239,10 +240,22 @@ differences come from a moving-block bootstrap over the pooled hours, with
   law ahead of every learned model at every lead (`forecast_scores.csv`,
   subset `steady`).
 
+**Negative control.** The whole benchmark, decision layer included, is
+re-run 50 times on labels rolled circularly in time by 10 to 90 % of their
+length, which keeps the positives and their runs but cuts their link to the
+features. Every model falls to the no-skill level, with a median excess of
+PR-AUC over prevalence −0.029 to +0.002. The largest PR-AUC that the law or
+any learned model reaches on shifted labels is 0.109, 0.242 and 0.396 at 1,
+3 and 6 h, against real scores of at least 0.213, 0.300 and 0.490, and each
+has p = 0.02 on the excess over prevalence, the smallest value 50 replicates
+allow. The comparison uses the excess because the roll spreads the positives
+over the record and so makes the test hours rarer (0.040, 0.121 and 0.242
+against 0.055, 0.162 and 0.324).
+
 Tables: `forecast_scores.csv`, `forecast_paired.csv`, `forecast_per_fold.csv`,
 `forecast_reliability.csv`, `forecast_fits.csv`, `forecast_folds.csv`,
-`forecast_design.json`, and every out-of-fold prediction in
-`forecast_predictions.csv`. Figures: `figures/fig4_forecast_skill.png`,
+`forecast_design.json`, `forecast_null.csv`, `forecast_null_summary.csv`,
+and every out-of-fold prediction in `forecast_predictions.csv`. Figures: `figures/fig4_forecast_skill.png`,
 `figures/fig5_reliability.png`.
 
 ---
@@ -289,15 +302,16 @@ pip install -r requirements.txt
 ```
 
 ```bash
-python -m src.study                                       # the study, about 6 min on 4 cores
+python -m src.study                                       # the study, about 25 min on 4 cores
 python -m src.study_figures                               # redraw its figures from the artefacts
 python -m src.evaluate_pipeline --config configs/default.yaml   # version 1 protocol, about 90 s
 python -m src.figures                                     # version 1 figures
-pytest -q                                                 # 538 tests
+pytest -q                                                 # 544 tests
 ```
 
 Flags for `src.study`: `--bootstrap N` (default 2000), `--jobs N` (default
-4), `--out DIR`, `--no-figures`. `python -m src.data_loader --config
+4), `--null-replicates N` (default 50; 0 skips the negative control, which
+takes most of the run time), `--out DIR`, `--no-figures`. `python -m src.data_loader --config
 configs/default.yaml` rebuilds `data/processed/merged_hourly.csv`, the hourly
 table version 1 reads.
 
@@ -378,7 +392,7 @@ explanations (`shap_*.png`, `shap_instances.json`). Figures:
 │   └── …                         version 1: features, validation, baselines, tuning,
 │                                 onset, sensitivity, evaluate_pipeline, figures,
 │                                 robustness study, models/
-└── tests/                        538 tests, including a small field simulator
+└── tests/                        544 tests, including a small field simulator
                                   (tests/synthetic.py) with known faults
 ```
 
