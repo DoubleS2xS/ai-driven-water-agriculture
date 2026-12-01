@@ -1,7 +1,7 @@
 """Run the reworked study end to end and write every artefact.
 
-    python -m src.study                 # full run, about two minutes
-    python -m src.study --bootstrap 200 # quick check
+    python -m src.study                      # full run, about 20 minutes on 4 cores
+    python -m src.study --bootstrap 200 --null-replicates 0   # quick check
 
 Stages, each writing to ``data/outputs/study/``:
 
@@ -12,8 +12,8 @@ Stages, each writing to ``data/outputs/study/``:
    fidelity in and out of sample, and every switch labelled against it
    (:mod:`src.controller`).
 4. **Forecast** — onset within 1, 3 and 6 h, every model through the same
-   in-fold decision layer, pooled block-bootstrap statistics
-   (:mod:`src.forecast`).
+   in-fold decision layer, pooled block-bootstrap statistics, and the
+   shuffled-label negative control (:mod:`src.forecast`).
 5. **Departures** — the no-response watchdog and the uncommanded-wetting
    detector, scored against the flow meter (:mod:`src.departure`).
 
@@ -64,11 +64,13 @@ from src.forecast import (
     ForecastConfig,
     build_forecast_frame,
     describe_design,
+    null_control,
     paired_comparisons,
     per_fold_scores,
     reliability,
     run_benchmark,
     score_benchmark,
+    summarise_null,
     weekly_folds,
 )
 from src.label_qc import (
@@ -240,7 +242,8 @@ def stage_controller(record, eps, out: Path) -> Dict[str, Any]:
     return result
 
 
-def stage_forecast(record, weather, out: Path, n_bootstrap: int, n_jobs: int) -> Dict[str, Any]:
+def stage_forecast(record, weather, out: Path, n_bootstrap: int, n_jobs: int,
+                   null_replicates: int = 50) -> Dict[str, Any]:
     cfg = ForecastConfig(n_bootstrap=n_bootstrap, n_jobs=n_jobs, steady_from=str(STEADY_FROM.date()))
     frame = build_forecast_frame(record, weather, cfg)
     preds, fits = run_benchmark(frame, config=cfg)
@@ -248,12 +251,18 @@ def stage_forecast(record, weather, out: Path, n_bootstrap: int, n_jobs: int) ->
                         score_benchmark(preds, cfg, "steady")], ignore_index=True)
     paired = paired_comparisons(preds, cfg)
     folds = weekly_folds(frame, cfg)
+    null = null_control(frame, n_replicates=null_replicates, config=cfg) if null_replicates else None
     write_csv(preds, out / "forecast_predictions.csv")
     write_csv(fits, out / "forecast_fits.csv")
     write_csv(scores, out / "forecast_scores.csv")
     write_csv(per_fold_scores(preds), out / "forecast_per_fold.csv")
     write_csv(paired, out / "forecast_paired.csv")
     write_csv(folds, out / "forecast_folds.csv")
+    null_summary = None
+    if null is not None:
+        null_summary = summarise_null(null, scores)
+        write_csv(null, out / "forecast_null.csv")
+        write_csv(null_summary, out / "forecast_null_summary.csv")
     best_learned = (
         scores[(scores["subset"] == "all") & scores["model"].str.contains("_")
                & ~scores["model"].str.startswith(("controller", "lightgbm_CW"))]
@@ -291,6 +300,24 @@ def stage_forecast(record, weather, out: Path, n_bootstrap: int, n_jobs: int) ->
                 .to_dict(orient="records"),
             "weather_only_pr_auc": s_all.loc[("lightgbm_CW", H), "pr_auc"],
         }
+        if null_summary is not None:
+            ns = null_summary[null_summary["horizon"] == H].set_index("model")
+            top = ns["null_q975"].idxmax()
+            headline[f"H{H}"]["null_control"] = {
+                "n_replicates": int(ns["n_replicates"].min()),
+                "null_prevalence_median": float(ns["null_prevalence_median"].median()),
+                "reference_null_median": float(ns.loc[REFERENCE, "null_median"]),
+                "reference_null_q975": float(ns.loc[REFERENCE, "null_q975"]),
+                "reference_p": float(ns.loc[REFERENCE, "p_value"]),
+                "best_learned_null_median": float(ns.loc[bl["model"], "null_median"]),
+                "best_learned_null_q975": float(ns.loc[bl["model"], "null_q975"]),
+                "best_learned_p": float(ns.loc[bl["model"], "p_value"]),
+                "highest_null_q975": float(ns.loc[top, "null_q975"]),
+                "highest_null_q975_model": top,
+                "highest_null_excess_median": float(ns["null_excess_median"].max()),
+                "models_above_null": int((ns["p_value"] < 0.05).sum()),
+                "n_models": int(len(ns)),
+            }
     return headline
 
 
@@ -325,7 +352,8 @@ def stage_departures(record, eps, ev, rain, law_low: float, out: Path) -> Dict[s
 # Runner
 # ======================================================================
 
-def run_study(out: Path = OUT_DIR, n_bootstrap: int = 2000, n_jobs: int = 4) -> Dict[str, Any]:
+def run_study(out: Path = OUT_DIR, n_bootstrap: int = 2000, n_jobs: int = 4,
+              null_replicates: int = 50) -> Dict[str, Any]:
     """Run every stage and write ``study_summary.json`` and the metadata."""
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -345,7 +373,8 @@ def run_study(out: Path = OUT_DIR, n_bootstrap: int = 2000, n_jobs: int = 4) -> 
     clock = timed("clock", stage_clock, record, weather, out, n_bootstrap)
     eps, ev, hourly, qc = timed("labels", stage_labels, record, rain, out)
     law = timed("controller", stage_controller, record, eps, out)
-    fc = timed("forecast", stage_forecast, record, weather, out, n_bootstrap, n_jobs)
+    fc = timed("forecast", stage_forecast, record, weather, out, n_bootstrap, n_jobs,
+               null_replicates)
     dep = timed("departures", stage_departures, record, eps, ev, rain,
                 law["law_steady"]["low"], out)
 
@@ -381,7 +410,8 @@ def run_study(out: Path = OUT_DIR, n_bootstrap: int = 2000, n_jobs: int = 4) -> 
         "generated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "git": git_provenance(),
         "packages": package_versions(),
-        "settings": {"n_bootstrap": n_bootstrap, "steady_from": STEADY_FROM,
+        "settings": {"n_bootstrap": n_bootstrap, "null_replicates": null_replicates,
+                     "steady_from": STEADY_FROM,
                      "law_split": LAW_SPLIT,
                      "mendeley_utc_offset_hours": loader_cfg.mendeley_utc_offset_hours,
                      "weather_snapshot": loader_cfg.weather_snapshot_csv,
@@ -398,12 +428,14 @@ def main() -> None:
     parser.add_argument("--out", default=str(OUT_DIR))
     parser.add_argument("--bootstrap", type=int, default=2000)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--null-replicates", type=int, default=50,
+                        help="shuffled-label re-runs of the forecast benchmark (0 skips them)")
     parser.add_argument("--no-figures", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s")
     warnings.filterwarnings("ignore")
     out = Path(args.out)
-    run_study(out, args.bootstrap, args.jobs)
+    run_study(out, args.bootstrap, args.jobs, args.null_replicates)
     if not args.no_figures:
         from src.study_figures import make_all
         make_all(out)

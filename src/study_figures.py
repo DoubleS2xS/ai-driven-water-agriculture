@@ -63,7 +63,7 @@ def fig_clock(study: Path, out: Path) -> None:
         lo, hi = g["r"].min(), g["r"].max()
         ax.set_ylim(lo - 0.1 * (hi - lo), hi + 0.45 * (hi - lo))
         for k, lab, ha, dx in ((0, "k = 0: UTC\n(dataset record)", "left", 0.25),
-                               (-4, "k = −4: UTC−4\n(old pipeline)", "right", -0.25)):
+                               (-4, "k = −4: UTC−4\n(local time)", "right", -0.25)):
             r = float(g.loc[g["lag_h"] == k, "r"].iloc[0])
             ax.axvline(k, color=AXIS, lw=1, zorder=1)
             ax.text(k + dx, 0.97, f"{lab}\nr = {r:.2f}", transform=ax.get_xaxis_transform(),
@@ -209,6 +209,8 @@ SHOWN_MODELS = [
 def fig_forecast(study: Path, out: Path) -> None:
     s = pd.read_csv(study / "forecast_scores.csv")
     s = s[s["subset"] == "all"]
+    null_path = study / "forecast_null_summary.csv"
+    null = pd.read_csv(null_path) if null_path.exists() else None
     fig, axes = plt.subplots(1, 3, figsize=(10.5, 4.8), sharey=True)
     names = [n for _, n in SHOWN_MODELS]
     ypos = np.arange(len(SHOWN_MODELS))[::-1]
@@ -221,6 +223,9 @@ def fig_forecast(study: Path, out: Path) -> None:
             col = SLOT[0] if m.startswith("controller") else (INK2 if m in ("climatology", "lightgbm_CW") else SLOT[1])
             ax.hlines(y, row["pr_auc_ci_low"], row["pr_auc_ci_high"], color=col, lw=2)
             ax.plot(row["pr_auc"], y, "o", color=col, ms=6, markeredgecolor="white", markeredgewidth=1.5)
+        if null is not None:
+            n = null[null["horizon"] == H]
+            ax.axvspan(n["null_q025"].min(), n["null_q975"].max(), color=GRID, alpha=0.8, lw=0, zorder=0)
         ref = g.loc[REFERENCE, "pr_auc"]
         ax.axvline(ref, color=SLOT[0], lw=1, alpha=0.5)
         ax.axvline(g.loc["climatology", "prevalence"], color=AXIS, lw=1)
@@ -231,10 +236,14 @@ def fig_forecast(study: Path, out: Path) -> None:
     fig.supxlabel("PR-AUC of the opening forecast, pooled out-of-fold, with 95 % block-bootstrap interval",
                   fontsize=9, color=INK2, y=0.06)
     from matplotlib.lines import Line2D
+    from matplotlib.patches import Patch
     handles = [Line2D([], [], color=c, lw=2, marker="o", label=lab) for c, lab in (
         (SLOT[0], "Identified law"), (SLOT[1], "Learned models"),
         (INK2, "No-skill and weather-only controls"))]
-    fig.legend(handles=handles, ncol=3, loc="lower center", bbox_to_anchor=(0.55, -0.02), fontsize=8)
+    if null is not None:
+        handles.append(Patch(facecolor=GRID, edgecolor="none", label="Shuffled labels, 95 % range"))
+    fig.legend(handles=handles, ncol=len(handles), loc="lower center", bbox_to_anchor=(0.55, -0.02),
+               fontsize=8)
     fig.tight_layout(rect=(0, 0.06, 1, 1))
     _save(fig, out, "fig4_forecast_skill")
 

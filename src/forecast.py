@@ -43,6 +43,14 @@ Weekly test blocks from 1 August 2022, each trained on every earlier
 decision hour whose label window closed before the block starts (an
 embargo of *H* hours).  Predictions are pooled across blocks and scored
 once; see :mod:`src.evaluation` for the intervals and paired tests.
+
+Negative control
+----------------
+:func:`null_control` re-runs the whole benchmark on labels shifted
+circularly against the decision hours, which keeps their prevalence and
+runs but removes any signal.  Every model should then fall to the
+no-skill level; the real scores are compared with that distribution by
+a permutation p-value.
 """
 
 from __future__ import annotations
@@ -632,6 +640,103 @@ def paired_comparisons(
                                       block_hours=cfg.block_hours, seed=cfg.seed)
                 rows.append({"horizon": H, "family": family, "model_a": a,
                              "model_b": b, "n": int(len(yy)), **d})
+    return pd.DataFrame(rows)
+
+
+# ======================================================================
+# Negative control: labels that carry no signal
+# ======================================================================
+
+def shift_labels(
+    frame: pd.DataFrame, fraction: float, config: Optional[ForecastConfig] = None,
+) -> pd.DataFrame:
+    """Shift every horizon's labels circularly against the decision hours.
+
+    Among the eligible decision hours of a horizon, in time order, the
+    label of row *i* moves to row ``(i + k) mod n`` with
+    ``k = round(fraction × n)``.  The labels keep their prevalence and
+    their runs, but lose any relationship with the features of their new
+    rows.  Rows that are not eligible keep their (unused) labels.
+    """
+    cfg = config or ForecastConfig()
+    out = frame.copy()
+    for H in cfg.horizons:
+        col = f"y_{H}h"
+        m = eligible(frame, H, cfg).to_numpy()
+        y = frame.loc[m, col].to_numpy()
+        if len(y) == 0:
+            continue
+        k = int(round(fraction * len(y))) % len(y)
+        out.loc[m, col] = np.roll(y, k)
+    return out
+
+
+def null_control(
+    frame: pd.DataFrame,
+    n_replicates: int = 50,
+    specs: Optional[Sequence[ModelSpec]] = None,
+    config: Optional[ForecastConfig] = None,
+    min_fraction: float = 0.1,
+) -> pd.DataFrame:
+    """Re-run the whole benchmark on circularly shifted labels.
+
+    Each replicate shifts the labels (:func:`shift_labels`) by a fraction
+    of the record drawn uniformly from [*min_fraction*, 1 − *min_fraction*],
+    so every label lands about a week or more away from its own features.
+    Folds, embargo, inner splits, calibration, thresholds and class
+    weighting then run exactly as in :func:`run_benchmark`.  With no
+    signal left, every model should score at the no-skill level; a model
+    that still scored above it would be drawing on something other than
+    the features, such as a leak through the protocol or the pooling of
+    test weeks with different prevalence.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per replicate × model × horizon: ``replicate``,
+        ``fraction``, ``model``, ``horizon``, ``n``, ``n_positive``,
+        ``prevalence``, ``pr_auc``, ``brier``.
+    """
+    cfg = config or ForecastConfig()
+    rng = np.random.default_rng([cfg.seed, 1])
+    fractions = rng.uniform(min_fraction, 1.0 - min_fraction, size=n_replicates)
+    rows = []
+    for r, u in enumerate(fractions):
+        preds, _ = run_benchmark(shift_labels(frame, float(u), cfg), specs, cfg)
+        for (model, H), g in preds.groupby(["model", "horizon"], sort=False):
+            m = pooled_metrics(g["y"], g["p"], g["alarm"], hours=float(len(g)))
+            rows.append({"replicate": r, "fraction": float(u), "model": model, "horizon": H,
+                         "n": m["n"], "n_positive": m["n_positive"],
+                         "prevalence": m["prevalence"], "pr_auc": m["pr_auc"],
+                         "brier": m["brier"]})
+    return pd.DataFrame(rows)
+
+
+def summarise_null(null: pd.DataFrame, scores: pd.DataFrame) -> pd.DataFrame:
+    """Each model's real pooled PR-AUC against its shuffled-label distribution.
+
+    ``excess`` is PR-AUC minus the prevalence of the pooled test hours,
+    the no-skill level; ``p_value`` is the permutation p-value
+    (1 + #{null PR-AUC ≥ real}) / (R + 1).
+    """
+    real = scores[scores["subset"] == "all"].set_index(["model", "horizon"])
+    rows = []
+    for (model, H), g in null.groupby(["model", "horizon"], sort=False):
+        g = g.dropna(subset=["pr_auc"])
+        v = g["pr_auc"].to_numpy()
+        ex = (g["pr_auc"] - g["prevalence"]).to_numpy()
+        obs = float(real.loc[(model, H), "pr_auc"]) if (model, H) in real.index else float("nan")
+        prev = float(real.loc[(model, H), "prevalence"]) if (model, H) in real.index else float("nan")
+        rows.append({
+            "model": model, "horizon": H, "n_replicates": int(len(v)),
+            "pr_auc": obs, "excess": obs - prev,
+            "null_median": float(np.median(v)), "null_q025": float(np.quantile(v, 0.025)),
+            "null_q975": float(np.quantile(v, 0.975)), "null_max": float(v.max()),
+            "null_prevalence_median": float(g["prevalence"].median()),
+            "null_excess_median": float(np.median(ex)),
+            "null_excess_q975": float(np.quantile(ex, 0.975)),
+            "p_value": float((1 + (v >= obs).sum()) / (len(v) + 1)),
+        })
     return pd.DataFrame(rows)
 
 

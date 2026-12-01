@@ -18,11 +18,15 @@ from src.forecast import (
     ModelSpec,
     build_forecast_frame,
     eligible,
+    null_control,
     reference_score,
     run_benchmark,
+    shift_labels,
+    summarise_null,
     switch_times,
     weekly_folds,
 )
+from src.evaluation import pooled_metrics
 from src.sensor_record import SensorRecord
 from tests.synthetic import hourly_weather, simulate
 
@@ -122,3 +126,55 @@ class TestBenchmark:
             assert g["tau"].is_unique
             assert (g["tau"] >= folds["test_start"].min()).all()
         assert preds["p"].between(0, 1).all()
+
+
+class TestNullControl:
+    CFG = ForecastConfig(horizons=(3,), first_test="2022-08-09", fold_days=4,
+                         n_bootstrap=0, n_jobs=1)
+
+    def test_shift_moves_labels_and_nothing_else(self, record, weather) -> None:
+        frame = build_forecast_frame(record, weather, self.CFG)
+        shifted = shift_labels(frame, 0.5, self.CFG)
+        m = eligible(frame, 3, self.CFG)
+        a = frame.loc[m, "y_3h"].to_numpy()
+        b = shifted.loc[m, "y_3h"].to_numpy()
+        assert a.sum() == b.sum(), "prevalence is kept"
+        assert np.array_equal(np.roll(a, int(round(0.5 * len(a)))), b)
+        assert not np.array_equal(a, b)
+        assert shifted.loc[~m, "y_3h"].equals(frame.loc[~m, "y_3h"])
+        rest = [c for c in frame.columns if not c.startswith("y_")]
+        assert shifted[rest].equals(frame[rest]), "features are untouched"
+
+    def test_shuffled_labels_remove_the_skill_of_the_law(self, record, weather) -> None:
+        # The simulated field follows the law exactly, so the law has real
+        # skill; on shifted labels it must fall well below it, every time.
+        frame = build_forecast_frame(record, weather, self.CFG)
+        specs = [ModelSpec("climatology", "climatology"),
+                 ModelSpec("controller_margin", "controller_margin")]
+        preds, _ = run_benchmark(frame, specs, self.CFG)
+        g = preds[preds["model"] == "controller_margin"]
+        real = pooled_metrics(g["y"], g["p"], g["alarm"])["pr_auc"]
+        null = null_control(frame, n_replicates=4, specs=specs, config=self.CFG)
+        assert set(null["replicate"]) == {0, 1, 2, 3}
+        assert null["fraction"].between(0.1, 0.9).all()
+        law = null[null["model"] == "controller_margin"]
+        assert (law["pr_auc"] < real).all()
+        assert (law["pr_auc"] - law["prevalence"]).median() < 0.5 * (real - g["y"].mean())
+
+    def test_null_control_is_seeded(self, record, weather) -> None:
+        frame = build_forecast_frame(record, weather, self.CFG)
+        specs = [ModelSpec("controller_margin", "controller_margin")]
+        a = null_control(frame, n_replicates=2, specs=specs, config=self.CFG)
+        b = null_control(frame, n_replicates=2, specs=specs, config=self.CFG)
+        pd.testing.assert_frame_equal(a, b)
+
+    def test_summary_permutation_p_value(self) -> None:
+        null = pd.DataFrame({"replicate": [0, 1, 2], "model": "m", "horizon": 1,
+                             "pr_auc": [0.10, 0.20, 0.30], "prevalence": [0.05, 0.05, 0.05]})
+        scores = pd.DataFrame({"subset": ["all"], "model": ["m"], "horizon": [1],
+                               "pr_auc": [0.25], "prevalence": [0.05]})
+        row = summarise_null(null, scores).iloc[0]
+        assert row["p_value"] == pytest.approx(2 / 4)
+        assert row["null_median"] == pytest.approx(0.20)
+        assert row["excess"] == pytest.approx(0.20)
+        assert row["null_excess_median"] == pytest.approx(0.15)
