@@ -1,6 +1,6 @@
 """Run the reworked study end to end and write every artefact.
 
-    python -m src.study                      # full run, about 20 minutes on 4 cores
+    python -m src.study                      # full run, about 25 minutes on 4 cores
     python -m src.study --bootstrap 200 --null-replicates 0   # quick check
 
 Stages, each writing to ``data/outputs/study/``:
@@ -13,7 +13,7 @@ Stages, each writing to ``data/outputs/study/``:
    (:mod:`src.controller`).
 4. **Forecast** — onset within 1, 3 and 6 h, every model through the same
    in-fold decision layer, pooled block-bootstrap statistics, and the
-   shuffled-label negative control (:mod:`src.forecast`).
+   negative control on labels shifted in time (:mod:`src.forecast`).
 5. **Departures** — the no-response watchdog and the uncommanded-wetting
    detector, scored against the flow meter (:mod:`src.departure`).
 
@@ -303,19 +303,29 @@ def stage_forecast(record, weather, out: Path, n_bootstrap: int, n_jobs: int,
         if null_summary is not None:
             ns = null_summary[null_summary["horizon"] == H].set_index("model")
             top = ns["null_q975"].idxmax()
+            # The law, its extrapolation and the learned models: every model
+            # except the no-skill reference and the weather-only control.
+            fitted = ns.drop(index=[m for m in ("climatology", "lightgbm_CW") if m in ns.index])
             headline[f"H{H}"]["null_control"] = {
                 "n_replicates": int(ns["n_replicates"].min()),
                 "null_prevalence_median": float(ns["null_prevalence_median"].median()),
                 "reference_null_median": float(ns.loc[REFERENCE, "null_median"]),
                 "reference_null_q975": float(ns.loc[REFERENCE, "null_q975"]),
                 "reference_p": float(ns.loc[REFERENCE, "p_value"]),
+                "reference_p_excess": float(ns.loc[REFERENCE, "p_value_excess"]),
                 "best_learned_null_median": float(ns.loc[bl["model"], "null_median"]),
                 "best_learned_null_q975": float(ns.loc[bl["model"], "null_q975"]),
                 "best_learned_p": float(ns.loc[bl["model"], "p_value"]),
+                "best_learned_p_excess": float(ns.loc[bl["model"], "p_value_excess"]),
                 "highest_null_q975": float(ns.loc[top, "null_q975"]),
                 "highest_null_q975_model": top,
-                "highest_null_excess_median": float(ns["null_excess_median"].max()),
-                "models_above_null": int((ns["p_value"] < 0.05).sum()),
+                "null_excess_median_range": [float(ns["null_excess_median"].min()),
+                                             float(ns["null_excess_median"].max())],
+                "law_and_learned_largest_null_pr_auc": float(fitted["null_max"].max()),
+                "law_and_learned_smallest_real_pr_auc": float(fitted["pr_auc"].min()),
+                "law_and_learned_above_null": int((fitted["p_value_excess"] < 0.05).sum()),
+                "n_law_and_learned": int(len(fitted)),
+                "models_above_null": int((ns["p_value_excess"] < 0.05).sum()),
                 "n_models": int(len(ns)),
             }
     return headline
@@ -429,7 +439,7 @@ def main() -> None:
     parser.add_argument("--bootstrap", type=int, default=2000)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--null-replicates", type=int, default=50,
-                        help="shuffled-label re-runs of the forecast benchmark (0 skips them)")
+                        help="re-runs of the forecast benchmark on time-shifted labels (0 skips them)")
     parser.add_argument("--no-figures", action="store_true")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s")

@@ -47,10 +47,11 @@ once; see :mod:`src.evaluation` for the intervals and paired tests.
 Negative control
 ----------------
 :func:`null_control` re-runs the whole benchmark on labels shifted
-circularly against the decision hours, which keeps their prevalence and
-runs but removes any signal.  Every model should then fall to the
-no-skill level; the real scores are compared with that distribution by
-a permutation p-value.
+circularly against the decision hours, which keeps the number of
+positives and their runs but removes their link to the features.  Every
+model should then fall to the no-skill level; the real scores are
+compared with that distribution by a permutation p-value, on PR-AUC in
+excess of the prevalence of the hours scored.
 """
 
 from __future__ import annotations
@@ -713,11 +714,15 @@ def null_control(
 
 
 def summarise_null(null: pd.DataFrame, scores: pd.DataFrame) -> pd.DataFrame:
-    """Each model's real pooled PR-AUC against its shuffled-label distribution.
+    """Each model's real pooled PR-AUC against its distribution on shifted labels.
 
     ``excess`` is PR-AUC minus the prevalence of the pooled test hours,
-    the no-skill level; ``p_value`` is the permutation p-value
-    (1 + #{null PR-AUC ≥ real}) / (R + 1).
+    the no-skill level.  ``p_value`` is the permutation p-value
+    (1 + #{null PR-AUC ≥ real}) / (R + 1).  A shift spreads the positives
+    over the whole record, so a replicate's test hours can be rarer or
+    more common than the real ones; ``p_value_excess`` therefore compares
+    the excess of each replicate over its own prevalence with the real
+    excess, and is the one to read.
     """
     real = scores[scores["subset"] == "all"].set_index(["model", "horizon"])
     rows = []
@@ -735,7 +740,9 @@ def summarise_null(null: pd.DataFrame, scores: pd.DataFrame) -> pd.DataFrame:
             "null_prevalence_median": float(g["prevalence"].median()),
             "null_excess_median": float(np.median(ex)),
             "null_excess_q975": float(np.quantile(ex, 0.975)),
+            "null_excess_max": float(ex.max()),
             "p_value": float((1 + (v >= obs).sum()) / (len(v) + 1)),
+            "p_value_excess": float((1 + (ex >= obs - prev).sum()) / (len(ex) + 1)),
         })
     return pd.DataFrame(rows)
 

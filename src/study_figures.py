@@ -241,7 +241,7 @@ def fig_forecast(study: Path, out: Path) -> None:
         (SLOT[0], "Identified law"), (SLOT[1], "Learned models"),
         (INK2, "No-skill and weather-only controls"))]
     if null is not None:
-        handles.append(Patch(facecolor=GRID, edgecolor="none", label="Shuffled labels, 95 % range"))
+        handles.append(Patch(facecolor=GRID, edgecolor="none", label="Time-shifted labels, 95 % range"))
     fig.legend(handles=handles, ncol=len(handles), loc="lower center", bbox_to_anchor=(0.55, -0.02),
                fontsize=8)
     fig.tight_layout(rect=(0, 0.06, 1, 1))

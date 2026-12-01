@@ -145,7 +145,7 @@ class TestNullControl:
         rest = [c for c in frame.columns if not c.startswith("y_")]
         assert shifted[rest].equals(frame[rest]), "features are untouched"
 
-    def test_shuffled_labels_remove_the_skill_of_the_law(self, record, weather) -> None:
+    def test_shifted_labels_remove_the_skill_of_the_law(self, record, weather) -> None:
         # The simulated field follows the law exactly, so the law has real
         # skill; on shifted labels it must fall well below it, every time.
         frame = build_forecast_frame(record, weather, self.CFG)
@@ -178,3 +178,16 @@ class TestNullControl:
         assert row["null_median"] == pytest.approx(0.20)
         assert row["excess"] == pytest.approx(0.20)
         assert row["null_excess_median"] == pytest.approx(0.15)
+        assert row["p_value_excess"] == pytest.approx(2 / 4)
+
+    def test_excess_p_value_ignores_a_prevalence_shift(self) -> None:
+        # Shifted labels can make the scored hours rarer than the real ones;
+        # compared on raw PR-AUC a no-skill model would then look skilful.
+        null = pd.DataFrame({"replicate": [0, 1, 2], "model": "m", "horizon": 1,
+                             "pr_auc": [0.040, 0.041, 0.042], "prevalence": [0.040, 0.040, 0.040]})
+        scores = pd.DataFrame({"subset": ["all"], "model": ["m"], "horizon": [1],
+                               "pr_auc": [0.055], "prevalence": [0.055]})
+        row = summarise_null(null, scores).iloc[0]
+        assert row["p_value"] == pytest.approx(1 / 4)
+        assert row["p_value_excess"] == pytest.approx(4 / 4)
+        assert row["null_excess_max"] == pytest.approx(0.002)
