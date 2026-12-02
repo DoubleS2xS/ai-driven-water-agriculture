@@ -42,8 +42,9 @@ still runs, and §9 explains what changed and why its question is superseded.
    Meanwhile 25 537 L, 32.1 % of all metered water, arrived in 35 events with
    the valve closed (§4).
 3. **The controller follows a hysteresis law until something overrides it.**
-   From 9 August it opens at a reading of 70.61 and closes at 77.14. In that
-   phase 39 of 43 openings and 32 of 43 closures follow the law, and all 7
+   From 9 August it opens at a reading of 70.61 and closes at 76.33, within one
+   quantisation step of the band of 71 and 76 that the operators set. In that
+   phase 39 of 43 openings and 37 of 43 closures follow the law, and 6 of the 7
    dry-line episodes were closed early, before the probe reached the upper set
    point (§5).
 4. **No learned model ranks coming openings better than the law.** With the
@@ -140,13 +141,26 @@ Tables: `label_qc_episodes.csv`, `label_qc_uncommanded.csv`,
 
 `src/controller.py` reads the set points off the log. The controller opens on
 the first reading at or below *L* and closes on the first at or above *U*, so
-the reading at each switch estimates the set point, and the median over
-switches ignores the few commands issued off the law.
+each switch brackets its set point between two logged readings: an opening
+fires at a reading at or below *L* after one above it, a closure at a reading
+at or above *U* after one below it. The probe logs in steps of 0.41, so each
+set point is identified as the logged level that falls inside the most
+brackets; a command issued off the law falls outside them and does not move
+the estimate. The reading at a closure alone would overstate *U*: during a
+delivery the probe climbs several steps between two readings, and the on-law
+closures of the steady phase were logged at a median of 77.96, four steps
+above *U*.
 
 | Phase | Lower set point *L* | Upper set point *U* |
 |:--|--:|--:|
-| Commissioning, before 9 August | 71.84 | 76.73 |
-| Steady control, from 9 August | 70.61 | 77.14 |
+| Commissioning, before 9 August | 71.43 | 76.33 |
+| Steady control, from 9 August | 70.61 | 76.33 |
+
+In the steady phase the brackets of 33 of the 43 openings contain 70.61 and
+those of 37 of the 43 closures contain 76.33, so any configured band with *L*
+in [70.61, 71.02) and *U* in (75.92, 76.33] reproduces those switches. The
+band the operators set in mid-August, 71 and 76 as plotted by Orihuela et al.
+(2025, Fig. 8), lies in both ranges.
 
 Every switch is then labelled against the steady law, using the reading before
 it: on the law, **early** (the set point had not been reached) or **late**
@@ -155,21 +169,25 @@ it: on the law, **early** (the set point had not been reached) or **late**
 | Steady phase | On the law | Early | Late |
 |:--|--:|--:|--:|
 | Openings | 39 | 0 | 4 |
-| Closures | 32 | 11 | 0 |
+| Closures | 37 | 6 | 0 |
 
-The early closures are where something other than the law took over. All 7
-no-flow episodes of the steady phase were closed early, as were 3 of the 6
-low-flow ones and 1 of the 30 nominal ones: the line was dry, the probe never
-reached *U*, and the valve was closed anyway, presumably by an operator or a
-timeout. In the commissioning phase every one of the 16 openings fired above
-the steady *L*, because the set point was still higher.
+The early closures are where something other than the law took over. In the
+steady phase 6 of the 7 no-flow episodes were closed early, and no low-flow or
+nominal one was: the line was dry, the probe never reached *U*, and the valve
+was closed anyway, presumably by an operator or a timeout. The seventh no-flow
+episode was closed on the law on 2 September, when rain lifted the reading
+from 69.80 to 76.33 between two readings. In the commissioning phase every one
+of the 16 openings fired above the steady *L*, because the set point was still
+higher.
 
 Run forward on the readings after 25 August with set points fitted before it,
-the law agrees with the logged valve state 75.8 % of the time (Cohen's
-κ = 0.53) and reproduces 11 of the 23 openings, with a median timing error of
-5 min. The openings it misses mostly follow an early closure of a dry line,
-which the law cannot produce, or a closure below the upper set point fitted
-before 25 August, after which the emulated valve stays open.
+the law agrees with the logged valve state 95.4 % of the time (Cohen's
+κ = 0.91) and reproduces 14 of the 23 openings, with a median timing error of
+7.5 min. Of the 9 openings it misses, 5 reopen a dry line 10 to 15 min after
+an early closure, which the law cannot produce, and 4 come on 15 and 16
+September, when the logged openings fire at 69.80 and below: the operators
+lowered *L* to 70 on 15 September (Orihuela et al., 2025, Fig. 9), and the
+emulated law, still at 70.61, opens 2.5 to 8 h earlier.
 
 Tables: `controller_transitions.csv`, `controller_law.json`,
 `controller_weekly_setpoints.csv`, `controller_departures_by_phase.csv`,
@@ -306,7 +324,7 @@ python -m src.study                                       # the study, about 25 
 python -m src.study_figures                               # redraw its figures from the artefacts
 python -m src.evaluate_pipeline --config configs/default.yaml   # version 1 protocol, about 90 s
 python -m src.figures                                     # version 1 figures
-pytest -q                                                 # 546 tests
+pytest -q                                                 # 550 tests
 ```
 
 Flags for `src.study`: `--bootstrap N` (default 2000), `--jobs N` (default
@@ -392,7 +410,7 @@ explanations (`shap_*.png`, `shap_instances.json`). Figures:
 │   └── …                         version 1: features, validation, baselines, tuning,
 │                                 onset, sensitivity, evaluate_pipeline, figures,
 │                                 robustness study, models/
-└── tests/                        546 tests, including a small field simulator
+└── tests/                        550 tests, including a small field simulator
                                   (tests/synthetic.py) with known faults
 ```
 

@@ -115,6 +115,7 @@ def study() -> SimpleNamespace:
         fits=pd.read_csv(STUDY / "forecast_fits.csv"),
         folds=pd.read_csv(STUDY / "forecast_folds.csv"),
         by_qc=pd.read_csv(STUDY / "controller_departures_by_qc.csv"),
+        transitions=pd.read_csv(STUDY / "controller_transitions.csv", parse_dates=["time"]),
         episodes=pd.read_csv(STUDY / "label_qc_episodes.csv",
                              parse_dates=["open_time", "close_time"]),
     )
@@ -249,10 +250,46 @@ class TestController:
         _check(high, study.law[key]["high"], f"{key} U")
 
     def test_steady_set_points_in_the_findings(self, text, study) -> None:
-        low, high = _groups(text, rf"From 9 August it opens at a reading of {N} and closes at {N}\.")
+        low, high, band_low, band_high = _groups(
+            text, rf"From 9 August it opens at a reading of {N} and closes at {N}, within one "
+                  rf"quantisation step of the band of {N} and {N} that the operators set\.")
         _check(low, study.law["law_steady"]["low"], "steady L")
         _check(high, study.law["law_steady"]["high"], "steady U")
         assert study.law["steady_from"].startswith("2022-08-09")
+        step = study.law["quantisation_step"]
+        assert abs(_value(band_low) - study.law["law_steady"]["low"]) < step
+        assert abs(_value(band_high) - study.law["law_steady"]["high"]) < step
+
+    def test_set_point_brackets(self, text, study) -> None:
+        (step,) = _groups(text, rf"The probe logs in steps of {N}, so each set point")
+        assert _value(step) == study.law["quantisation_step"]
+        o_n, o_all, o_level, c_n, c_all, c_level, lo0, lo1, hi0, hi1 = _groups(
+            text, rf"In the steady phase the brackets of {K} of the {K} openings contain {N} and "
+                  rf"those of {K} of the {K} closures contain {N}, so any configured band with "
+                  rf"\*L\* in \[{N}, {N}\) and \*U\* in \({N}, {N}\] reproduces those switches")
+        b = study.law["brackets_steady"]
+        for key, (n, n_all, level, lo, hi) in (("low", (o_n, o_all, o_level, lo0, lo1)),
+                                               ("high", (c_n, c_all, c_level, hi0, hi1))):
+            assert (_value(n), _value(n_all)) == (b[key]["consistent"], b[key]["n"])
+            _check(level, b[key]["level"], f"bracketed {key} set point")
+            assert b[key]["level"] == study.law["law_steady"][key]
+            _check(lo, b[key]["interval"][0], f"{key} set point range, lower end")
+            _check(hi, b[key]["interval"][1], f"{key} set point range, upper end")
+        band_low, band_high = _groups(
+            text, rf"The band the operators set in mid-August, {N} and {N} as plotted by")
+        assert b["low"]["interval"][0] <= _value(band_low) < b["low"]["interval"][1]
+        assert b["high"]["interval"][0] < _value(band_high) <= b["high"]["interval"][1]
+
+    def test_closure_overshoot(self, text, study) -> None:
+        median, steps = _groups(
+            text, rf"the on-law closures of the steady phase were logged at a median of {N}, "
+                  rf"(\w+) steps above \*U\*")
+        t = study.transitions
+        on = t[(t["phase"] == "steady") & (t["kind"] == "close") & (t["departure"] == "on_law")]
+        _check(median, float(on["reading"].median()), "median on-law closure reading")
+        words = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+        excess = (on["reading"].median() - study.law["law_steady"]["high"]) / study.law["quantisation_step"]
+        assert words[steps] == round(excess)
 
     @pytest.mark.parametrize("label, kind", [("Openings", "open"), ("Closures", "close")])
     def test_departure_table(self, text, study, label, kind) -> None:
@@ -262,9 +299,9 @@ class TestController:
             d.get("on_law", 0), d.get("early", 0), d.get("late", 0))
 
     def test_findings_counts(self, text, study) -> None:
-        opens_on, opens, closes_on, closes, dry = _groups(
-            text, rf"{K} of {K} openings and {K} of {K} closures follow the law, and all {K} "
-                  rf"dry-line episodes were closed early")
+        opens_on, opens, closes_on, closes, dry, dry_n = _groups(
+            text, rf"{K} of {K} openings and {K} of {K} closures follow the law, and {K} of the "
+                  rf"{K} dry-line episodes were closed early")
         d = study.law["departures"]["steady"]
         assert _value(opens_on) == d["open"]["on_law"]
         assert _value(opens) == sum(d["open"].values())
@@ -272,16 +309,28 @@ class TestController:
         assert _value(closes) == sum(d["close"].values())
         q = study.by_qc[(study.by_qc["kind"] == "close") & (study.by_qc["qc_class"] == "no_flow")]
         assert _value(dry) == int(q["early"].iloc[0])
+        assert _value(dry_n) == int(q[["early", "late", "on_law"]].sum(axis=1).iloc[0])
 
     def test_early_closures_by_class(self, text, study) -> None:
-        dry, low, low_n, nom, nom_n = _groups(
-            text, rf"All {K} no-flow episodes of the steady phase were closed early, as were "
-                  rf"{K} of the {K} low-flow ones and {K} of the {K} nominal ones")
+        dry, dry_n = _groups(
+            text, rf"In the steady phase {K} of the {K} no-flow episodes were closed early, and "
+                  rf"no low-flow or nominal one was")
         c = study.by_qc[study.by_qc["kind"] == "close"].set_index("qc_class")
         total = c[["early", "late", "on_law"]].sum(axis=1)
-        assert _value(dry) == c.loc["no_flow", "early"] == total["no_flow"]
-        assert (_value(low), _value(low_n)) == (c.loc["low_flow", "early"], total["low_flow"])
-        assert (_value(nom), _value(nom_n)) == (c.loc["nominal", "early"], total["nominal"])
+        assert (_value(dry), _value(dry_n)) == (c.loc["no_flow", "early"], total["no_flow"])
+        assert c.loc["low_flow", "early"] == 0 and c.loc["nominal", "early"] == 0
+
+    def test_rain_closure(self, text, study) -> None:
+        before, after = _groups(
+            text, rf"The seventh no-flow episode was closed on the law on 2 September, when rain "
+                  rf"lifted the reading from {N} to {N} between two readings")
+        t = study.transitions
+        row = t[(t["phase"] == "steady") & (t["kind"] == "close") & (t["qc_class"] == "no_flow")
+                & (t["departure"] == "on_law")]
+        assert len(row) == 1
+        assert row["time"].iloc[0].strftime("%Y-%m-%d") == "2022-09-02"
+        _check(before, row["previous_reading"].iloc[0], "reading before the rain closure")
+        _check(after, row["reading"].iloc[0], "reading at the rain closure")
 
     def test_commissioning_openings(self, text, study) -> None:
         (n,) = _groups(text, rf"every one of the {K} openings fired above the steady")
@@ -298,6 +347,43 @@ class TestController:
         _check(kappa, f["cohen_kappa"], "Cohen's kappa")
         assert (_value(matched), _value(actual)) == (f["open_matched"], f["open_n_actual"])
         _check(error, f["open_median_abs_error_min"], "opening timing error")
+
+    def test_out_of_sample_misses(self, text, study) -> None:
+        missed, reopened, gap_lo, gap_hi = _groups(
+            text, rf"Of the {K} openings it misses, {K} reopen a dry line {K} to {K} min after "
+                  rf"an early closure")
+        rest, level, lowered, still, lead_lo, lead_hi = _groups(
+            text, rf"and {K} come on 15 and 16 September, when the logged openings fire at {N} "
+                  rf"and below: the operators lowered \*L\* to {N} on 15 September "
+                  rf"\(Orihuela et al\., 2025, Fig\. 9\), and the emulated law, still at {N}, "
+                  rf"opens {N} to {N} h earlier")
+        f = study.law["fidelity_out_of_sample"]
+        miss = pd.to_datetime(pd.Series(f["open_unmatched_actual"]))
+        assert _value(missed) == len(miss) == f["open_n_actual"] - f["open_matched"]
+        t = study.transitions.sort_values("time")
+        closes = t[t["kind"] == "close"]
+        reading = t[t["kind"] == "open"].set_index("time")["reading"]
+        gaps, others = [], []
+        for m in miss:
+            prev = closes[closes["time"] < m].iloc[-1]
+            if prev["departure"] == "early":
+                gaps.append((m - prev["time"]).total_seconds() / 60)
+            else:
+                others.append(m)
+        assert _value(reopened) == len(gaps)
+        _check(gap_lo, min(gaps), "shortest wait before a missed reopening")
+        _check(gap_hi, max(gaps), "longest wait before a missed reopening")
+        assert _value(rest) == len(others)
+        assert {o.strftime("%Y-%m-%d") for o in others} == {"2022-09-15", "2022-09-16"}
+        top = float(reading.loc[others].max())
+        _check(level, top, "highest reading at the late-September openings")
+        law_low = study.law["law_identified_before"]["low"]
+        _check(still, law_low, "lower set point of the emulated law")
+        assert top <= _value(lowered) < law_low
+        sim = pd.to_datetime(pd.Series(f["open_unmatched_simulated"]))
+        leads = [(o - sim[sim < o].max()).total_seconds() / 3600 for o in others]
+        _check(lead_lo, min(leads), "shortest lead of the emulated openings")
+        _check(lead_hi, max(leads), "longest lead of the emulated openings")
 
 
 # ── 6. Forecast ──────────────────────────────────────────────────────

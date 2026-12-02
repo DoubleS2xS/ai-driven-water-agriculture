@@ -34,29 +34,77 @@
   "controller": {
     "law_steady": {
       "low": 70.61,
-      "high": 77.14
+      "high": 76.33
     },
     "law_commissioning": {
-      "low": 71.84,
-      "high": 76.73
+      "low": 71.43,
+      "high": 76.33
+    },
+    "brackets_steady": {
+      "low": {
+        "level": 70.61,
+        "interval": [
+          70.61,
+          71.02
+        ],
+        "consistent": 33,
+        "n": 43
+      },
+      "high": {
+        "level": 76.33,
+        "interval": [
+          75.92,
+          76.33
+        ],
+        "consistent": 37,
+        "n": 43
+      }
     },
     "fidelity_out_of_sample": {
       "from": "2022-08-25T00:00:00",
       "n_samples": 5811,
-      "state_agreement": 0.7577009120633281,
-      "cohen_kappa": 0.5295752423709593,
+      "state_agreement": 0.9538805713302357,
+      "cohen_kappa": 0.9077261953897581,
       "open_n_actual": 23,
-      "open_n_simulated": 13,
-      "open_matched": 11,
-      "open_recall": 0.4782608695652174,
-      "open_precision": 0.8461538461538461,
-      "open_median_abs_error_min": 5.0,
+      "open_n_simulated": 18,
+      "open_matched": 14,
+      "open_recall": 0.6086956521739131,
+      "open_precision": 0.7777777777777778,
+      "open_median_abs_error_min": 7.5,
       "close_n_actual": 23,
-      "close_n_simulated": 12,
-      "close_matched": 11,
-      "close_recall": 0.4782608695652174,
-      "close_precision": 0.9166666666666666,
-      "close_median_abs_error_min": 10.0
+      "close_n_simulated": 18,
+      "close_matched": 17,
+      "close_recall": 0.7391304347826086,
+      "close_precision": 0.9444444444444444,
+      "close_median_abs_error_min": 10.0,
+      "open_unmatched_actual": [
+        "2022-08-26T14:43:38",
+        "2022-08-26T15:08:38",
+        "2022-08-27T01:30:42",
+        "2022-08-29T04:45:37",
+        "2022-09-10T03:57:53",
+        "2022-09-15T04:57:40",
+        "2022-09-15T18:12:39",
+        "2022-09-16T04:12:38",
+        "2022-09-16T20:47:37"
+      ],
+      "open_unmatched_simulated": [
+        "2022-09-15T02:12:41",
+        "2022-09-15T15:07:40",
+        "2022-09-16T01:42:38",
+        "2022-09-16T12:42:37"
+      ],
+      "close_unmatched_actual": [
+        "2022-08-26T14:33:38",
+        "2022-08-26T14:53:38",
+        "2022-08-27T01:20:42",
+        "2022-08-29T04:35:37",
+        "2022-09-07T13:30:14",
+        "2022-09-10T03:47:53"
+      ],
+      "close_unmatched_simulated": [
+        "2022-09-07T14:35:14"
+      ]
     },
     "departures": {
       "commissioning": {
@@ -71,8 +119,8 @@
       },
       "steady": {
         "close": {
-          "early": 11,
-          "on_law": 32
+          "early": 6,
+          "on_law": 37
         },
         "open": {
           "late": 4,

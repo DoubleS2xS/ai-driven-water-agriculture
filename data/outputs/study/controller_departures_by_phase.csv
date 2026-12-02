@@ -1,5 +1,5 @@
 phase,kind,early,late,on_law
 commissioning,close,6,1,9
 commissioning,open,16,0,0
-steady,close,11,0,32
+steady,close,6,0,37
 steady,open,0,4,39
