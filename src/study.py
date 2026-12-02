@@ -208,6 +208,8 @@ def stage_controller(record, eps, out: Path) -> Dict[str, Any]:
             **{f"{k}_{m}": f[k][m] for k in ("open", "close")
                for m in ("n_actual", "n_simulated", "matched", "recall", "precision",
                          "median_abs_error_min")},
+            **{f"{k}_{m}": [t.isoformat() for t in f[k][m]] for k in ("open", "close")
+               for m in ("unmatched_actual", "unmatched_simulated")},
         }
 
     crosstab = (
