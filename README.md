@@ -306,7 +306,7 @@ python -m src.study                                       # the study, about 25 
 python -m src.study_figures                               # redraw its figures from the artefacts
 python -m src.evaluate_pipeline --config configs/default.yaml   # version 1 protocol, about 90 s
 python -m src.figures                                     # version 1 figures
-pytest -q                                                 # 544 tests
+pytest -q                                                 # 546 tests
 ```
 
 Flags for `src.study`: `--bootstrap N` (default 2000), `--jobs N` (default
@@ -392,7 +392,7 @@ explanations (`shap_*.png`, `shap_instances.json`). Figures:
 │   └── …                         version 1: features, validation, baselines, tuning,
 │                                 onset, sensitivity, evaluate_pipeline, figures,
 │                                 robustness study, models/
-└── tests/                        544 tests, including a small field simulator
+└── tests/                        546 tests, including a small field simulator
                                   (tests/synthetic.py) with known faults
 ```
 

@@ -42,6 +42,7 @@ from src.controller import (
     emulate,
     fidelity,
     fit_setpoints,
+    setpoint_brackets,
     transition_readings,
     weekly_setpoints,
 )
@@ -177,13 +178,16 @@ def stage_labels(record, rain, out: Path):
 def stage_controller(record, eps, out: Path) -> Dict[str, Any]:
     step = estimate_quantisation_step(record.moisture["soil_moisture"])
     tr = transition_readings(record, relay_episodes(record.relay))
-    law_all = fit_setpoints(tr)
+    levels = record.moisture["soil_moisture"].dropna().to_numpy(dtype=float)
+    law_all = fit_setpoints(tr, levels)
     steady = tr[tr["time"] >= STEADY_FROM]
-    law_steady = fit_setpoints(steady)
+    brackets_steady = setpoint_brackets(steady, levels)
+    law_steady = fit_setpoints(steady, levels)
     early = tr[tr["time"] < STEADY_FROM]
-    law_early = fit_setpoints(early)
+    brackets_early = setpoint_brackets(early, levels)
+    law_early = fit_setpoints(early, levels)
     ident = tr[(tr["time"] >= STEADY_FROM) & (tr["time"] < LAW_SPLIT)]
-    law_ident = fit_setpoints(ident)
+    law_ident = fit_setpoints(ident, levels)
 
     labelled = classify_departures(tr, law_steady, step)
     qc = eps.set_index("episode")["qc_class"]
@@ -225,6 +229,8 @@ def stage_controller(record, eps, out: Path) -> Dict[str, Any]:
         "law_commissioning": asdict(law_early),
         "law_steady": asdict(law_steady),
         "law_identified_before": {"until": LAW_SPLIT, **asdict(law_ident)},
+        "brackets_commissioning": {k: asdict(v) for k, v in brackets_early.items()},
+        "brackets_steady": {k: asdict(v) for k, v in brackets_steady.items()},
         "fidelity_steady_in_sample": compact(fid_in),
         "fidelity_out_of_sample": {"from": LAW_SPLIT, **compact(fid_out)},
         "fidelity_commissioning_with_steady_law": compact(fid_early),
@@ -405,6 +411,7 @@ def run_study(out: Path = OUT_DIR, n_bootstrap: int = 2000, n_jobs: int = 4,
         "controller": {
             "law_steady": law["law_steady"],
             "law_commissioning": law["law_commissioning"],
+            "brackets_steady": law["brackets_steady"],
             "fidelity_out_of_sample": law["fidelity_out_of_sample"],
             "departures": law["departures"],
         },

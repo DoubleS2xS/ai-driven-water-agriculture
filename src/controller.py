@@ -10,8 +10,8 @@ must be the control law itself:
     close when it reaches the upper set point U,
     otherwise keep the previous state.
 
-This module identifies (L, U) from the readings that preceded commanded
-transitions, simulates the law forward on the relay's own clock, and
+This module identifies (L, U) from the readings on either side of each
+commanded switch, simulates the law forward on the relay's own clock, and
 compares the simulated command sequence with the logged one.  Agreement
 measures how much of the record the law explains; the disagreements —
 commands the law does not produce, and commands it produces that never
@@ -25,7 +25,7 @@ learned models do not.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -137,25 +137,122 @@ def transition_readings(record: SensorRecord, episodes: pd.DataFrame) -> pd.Data
     return out.reset_index(drop=True)
 
 
-def fit_setpoints(transitions: pd.DataFrame) -> HysteresisLaw:
-    """Identify (L, U) as the median trigger readings.
+@dataclass(frozen=True)
+class SetpointBracket:
+    """One identified set point and the configured values it allows.
 
-    The controller opens on the first reading at or below L, so the
-    reading that preceded an opening is the best single estimate of L
-    (likewise U for closures).  The median ignores the few commands
-    issued off the law — manual overrides, restarts after an outage —
-    which a mean or an extreme would chase.
+    Attributes
+    ----------
+    level : float
+        The set point on the logged scale: the highest logged reading
+        that opens the valve (L), or the lowest that closes it (U).
+    interval : tuple of float
+        Configured thresholds that reproduce every switch counted in
+        *consistent*: L in ``[lo, hi)``, U in ``(lo, hi]``.
+    consistent : int
+        Switches whose bracket contains *level*.
+    n : int
+        Switches of this kind with both readings known.
+    """
+
+    level: float
+    interval: Tuple[float, float]
+    consistent: int
+    n: int
+
+
+def setpoint_brackets(
+    transitions: pd.DataFrame, levels: Optional[np.ndarray] = None,
+) -> Dict[str, SetpointBracket]:
+    """Identify L and U from the readings on either side of each switch.
+
+    The probe is quantised and read about every 20 minutes, so a switch
+    only brackets its set point.  An opening fires on the first reading
+    at or below L, so ``reading <= L < previous_reading``; a closure
+    fires on the first reading at or above U, so
+    ``previous_reading < U <= reading``.  During a nominal delivery the
+    reading climbs several steps between two readings, so a closure's
+    own reading overshoots U by a varying amount and a median of
+    closure readings overstates U.  The identified level is the logged
+    reading that falls inside the most brackets.  Ties arise when no
+    switch fired at the level itself; they go to the level next to the
+    readings that did not trigger a switch (the highest tied level for
+    L, the lowest for U), so the band is as narrow as the record allows.
+    Commands issued off the law — manual overrides, closures into a dry
+    line, restarts after an outage — fall outside the winning bracket
+    and do not move it.
+
+    Parameters
+    ----------
+    transitions : pd.DataFrame
+        From :func:`transition_readings`.
+    levels : np.ndarray, optional
+        Candidate set points: the levels the probe logs.  Pass every
+        distinct reading of the record, so that a level no switch fired
+        at can still be chosen; by default only the readings around the
+        switches are candidates.
+
+    Returns
+    -------
+    dict
+        ``{"low": SetpointBracket, "high": SetpointBracket}``.
 
     Raises
     ------
     ValueError
         If there is no opening or no closure to fit on.
     """
-    opens = transitions.loc[transitions["kind"] == "open", "reading"].dropna()
-    closes = transitions.loc[transitions["kind"] == "close", "reading"].dropna()
-    if opens.empty or closes.empty:
-        raise ValueError("Need at least one opening and one closure to fit.")
-    return HysteresisLaw(low=float(opens.median()), high=float(closes.median()))
+    if levels is None:
+        levels = np.concatenate([
+            transitions["reading"].dropna().to_numpy(dtype=float),
+            transitions["previous_reading"].dropna().to_numpy(dtype=float),
+        ])
+    levels = np.unique(np.round(np.asarray(levels, dtype=float), 2))
+    levels = levels[np.isfinite(levels)]
+    eps = 1e-6
+    out: Dict[str, SetpointBracket] = {}
+    for kind, key in (("open", "low"), ("close", "high")):
+        g = transitions[transitions["kind"] == kind]
+        if g["reading"].dropna().empty:
+            raise ValueError("Need at least one opening and one closure to fit.")
+        g = g.dropna(subset=["reading", "previous_reading"])
+        r = g["reading"].to_numpy(dtype=float)
+        p = g["previous_reading"].to_numpy(dtype=float)
+        median = float(transitions.loc[transitions["kind"] == kind, "reading"].median())
+        if g.empty:
+            out[key] = SetpointBracket(median, (median, median), 0, 0)
+            continue
+        if kind == "open":
+            inside = (r[None, :] <= levels[:, None] + eps) & (p[None, :] > levels[:, None] + eps)
+        else:
+            inside = (p[None, :] < levels[:, None] - eps) & (r[None, :] >= levels[:, None] - eps)
+        count = inside.sum(axis=1)
+        tied = np.flatnonzero(count == count.max())
+        best = int(tied[-1] if kind == "open" else tied[0])
+        if count[best] == 0:
+            out[key] = SetpointBracket(median, (median, median), 0, len(g))
+            continue
+        hit = inside[best]
+        if kind == "open":
+            interval = (float(r[hit].max()), float(p[hit].min()))
+        else:
+            interval = (float(p[hit].max()), float(r[hit].min()))
+        out[key] = SetpointBracket(float(levels[best]), interval, int(count[best]), len(g))
+    return out
+
+
+def fit_setpoints(
+    transitions: pd.DataFrame, levels: Optional[np.ndarray] = None,
+) -> HysteresisLaw:
+    """The hysteresis law whose set points :func:`setpoint_brackets` identifies.
+
+    Raises
+    ------
+    ValueError
+        If there is no opening or no closure to fit on.
+    """
+    b = setpoint_brackets(transitions, levels)
+    return HysteresisLaw(low=b["low"].level, high=b["high"].level)
 
 
 # ======================================================================

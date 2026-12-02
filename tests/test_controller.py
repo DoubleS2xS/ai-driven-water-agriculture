@@ -13,6 +13,7 @@ from src.controller import (
     fidelity,
     fit_setpoints,
     match_transitions,
+    setpoint_brackets,
     transition_readings,
 )
 from src.sensor_record import relay_episodes
@@ -47,11 +48,41 @@ def clean_record():
 class TestIdentification:
     def test_recovers_the_set_points(self, clean_record) -> None:
         tr = transition_readings(clean_record, relay_episodes(clean_record.relay))
-        law = fit_setpoints(tr)
+        levels = clean_record.moisture["soil_moisture"].to_numpy()
+        law = fit_setpoints(tr, levels)
         assert law.low == pytest.approx(70.61)
-        # Closures fire on the first reading at or above U, which can
-        # overshoot by up to one 20-minute rise (4 × 0.75 points).
-        assert 77.14 <= law.high <= 77.14 + 3.0 + 1e-9
+        # Closures fire on the first reading at or above U = 77.14, which
+        # overshoots by up to one 20-minute rise (4 × 0.75 points); the
+        # brackets still give the first logged level at or above U.
+        assert law.high == pytest.approx(77.17)
+        b = setpoint_brackets(tr, levels)
+        assert b["low"].interval[0] <= 70.61 < b["low"].interval[1]
+        assert b["high"].interval[0] < 77.14 <= b["high"].interval[1]
+        assert b["high"].consistent == b["high"].n
+
+    def test_brackets_ignore_overshoot_and_off_law_switches(self) -> None:
+        # Closures logged well above U after fast rises, two of them at
+        # the first level above it, and one closure into a dry line.
+        closes = [(75.92, 79.18), (73.88, 76.33), (71.84, 80.82), (75.51, 76.33),
+                  (74.29, 78.37), (69.80, 70.20)]
+        opens = [(71.02, 70.61), (71.02, 70.61), (71.02, 70.61), (71.43, 71.02)]
+        tr = pd.DataFrame(
+            [{"kind": "close", "previous_reading": p, "reading": r} for p, r in closes]
+            + [{"kind": "open", "previous_reading": p, "reading": r} for p, r in opens]
+        )
+        b = setpoint_brackets(tr)
+        assert b["high"].level == pytest.approx(76.33)
+        assert b["high"].interval == pytest.approx((75.92, 76.33))
+        assert (b["high"].consistent, b["high"].n) == (5, 6)
+        assert b["low"].level == pytest.approx(70.61)
+        assert b["low"].interval == pytest.approx((70.61, 71.02))
+        # The median closure reading would have overstated U by over two steps.
+        assert tr.loc[tr["kind"] == "close", "reading"].median() > 76.33 + 2 * 0.41
+
+    def test_needs_both_kinds_of_switch(self) -> None:
+        tr = pd.DataFrame([{"kind": "open", "previous_reading": 71.02, "reading": 70.61}])
+        with pytest.raises(ValueError):
+            fit_setpoints(tr)
 
     def test_emulation_reproduces_its_own_law(self, clean_record) -> None:
         tr = transition_readings(clean_record, relay_episodes(clean_record.relay))
