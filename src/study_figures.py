@@ -5,7 +5,8 @@
 Every figure reads ``data/outputs/study/`` and nothing else, so it can be
 redrawn without re-running the analysis.  Colours follow one fixed
 categorical order (blue, orange, aqua, yellow); identity is always also
-carried by a legend or a direct label.
+carried by a legend or a direct label.  No figure has a title: a panel
+carries only its letter and a short key, and the caption the description.
 """
 
 from __future__ import annotations
@@ -42,9 +43,13 @@ def _style() -> None:
         "axes.spines.top": False, "axes.spines.right": False,
         "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.8, "grid.linestyle": "-",
         "axes.axisbelow": True, "legend.frameon": False, "figure.dpi": 100,
-        "savefig.dpi": 200, "savefig.bbox": "tight", "axes.titlesize": 10,
+        "savefig.dpi": 300, "savefig.bbox": "tight", "axes.titlesize": 10,
         "axes.titleweight": "semibold", "axes.titlelocation": "left",
     })
+
+
+def _panel(ax, label: str) -> None:
+    ax.set_title(label, loc="left", fontsize=9, fontweight="semibold", color=INK)
 
 
 def _save(fig, out: Path, name: str) -> None:
@@ -56,8 +61,8 @@ def _save(fig, out: Path, name: str) -> None:
 def fig_clock(study: Path, out: Path) -> None:
     scan = pd.read_csv(study / "time_alignment_scan.csv")
     fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.2), sharey=False)
-    titles = {"rain": "Moisture rise vs rainfall", "temperature": "Moisture change vs warming"}
-    for ax, (check, g) in zip(axes, scan.groupby("check", sort=False)):
+    keys = {"rain": "rainfall", "temperature": "temperature"}
+    for i, (ax, (check, g)) in enumerate(zip(axes, scan.groupby("check", sort=False))):
         ax.plot(g["lag_h"], g["r"], color=SLOT[0], lw=2, marker="o", ms=4,
                 markeredgecolor="white", markeredgewidth=1.5, zorder=3)
         lo, hi = g["r"].min(), g["r"].max()
@@ -69,7 +74,7 @@ def fig_clock(study: Path, out: Path) -> None:
             ax.text(k + dx, 0.97, f"{lab}\nr = {r:.2f}", transform=ax.get_xaxis_transform(),
                     ha=ha, va="top", fontsize=8, color=INK)
         ax.axhline(0, color=AXIS, lw=0.8)
-        ax.set_title(titles[check])
+        _panel(ax, f"({'ab'[i]}) {keys[check]}")
         ax.set_xlabel("Lag k (h): sensor at τ vs weather at τ − k")
         ax.set_xticks(range(-8, 9, 2))
     axes[0].set_ylabel("Pearson r")
@@ -113,7 +118,7 @@ def fig_record(study: Path, out: Path) -> None:
     ax.text(steady_from - pd.Timedelta(hours=8), 90.5, "← commissioning", fontsize=8, color=INK2,
             va="top", ha="right")
     ax.set_ylabel("Soil moisture (%)")
-    ax.set_title("A  Moisture reading and the identified set points")
+    _panel(ax, "(a)")
     ax.set_ylim(66, 91)
 
     ax = axes[1]
@@ -126,7 +131,7 @@ def fig_record(study: Path, out: Path) -> None:
     ax.set_yticks([0, 1], ["Uncommanded", "Commanded"])
     ax.set_ylim(-0.6, 1.6)
     ax.grid(axis="y", visible=False)
-    ax.set_title("B  Commands by flow-meter class, and deliveries without a command")
+    _panel(ax, "(b)")
 
     ax = axes[2]
     h = hourly.copy()
@@ -140,7 +145,7 @@ def fig_record(study: Path, out: Path) -> None:
     ax.bar(h.loc[sel, "hour"], h.loc[sel, "uncommanded_l"], width=1 / 24,
            color=QC_COLOURS["uncommanded"], linewidth=0, align="edge")
     ax.set_ylabel("Litres per hour")
-    ax.set_title("C  Metered water")
+    _panel(ax, "(c)")
     handles = [plt.Rectangle((0, 0), 1, 1, color=QC_COLOURS[k]) for k in QC_COLOURS]
     fig.legend(handles, [QC_NAMES[k] for k in QC_COLOURS], ncol=4, loc="lower left",
                bbox_to_anchor=(0.07, 0.0), fontsize=8, handlelength=1.2)
@@ -149,7 +154,7 @@ def fig_record(study: Path, out: Path) -> None:
     r = rain[(rain.index >= x0.floor("h")) & (rain.index <= x1)]
     ax.bar(r.index, r.to_numpy(), width=1 / 24, color=INK2, linewidth=0, align="edge")
     ax.set_ylabel("Rain (mm/h)")
-    ax.set_title("D  Rainfall (NASA POWER, UTC)")
+    _panel(ax, "(d)")
     ax.xaxis.set_major_formatter(matplotlib.dates.DateFormatter("%d %b"))
     fig.subplots_adjust(bottom=0.09)
     _save(fig, out, "fig2_record_timeline")
@@ -175,7 +180,6 @@ def fig_triggers(study: Path, out: Path) -> None:
         ax.hlines(law[key]["high"], a, b, color=SLOT[1], lw=1)
     ax.axvline(steady_from, color=AXIS, lw=1)
     ax.set_ylabel("Reading at the switch (%)")
-    ax.set_title("Every commanded switch against the identified law")
     ax.xaxis.set_major_formatter(matplotlib.dates.DateFormatter("%d %b"))
     from matplotlib.lines import Line2D
     handles = [
@@ -214,7 +218,7 @@ def fig_forecast(study: Path, out: Path) -> None:
     fig, axes = plt.subplots(1, 3, figsize=(10.5, 4.8), sharey=True)
     names = [n for _, n in SHOWN_MODELS]
     ypos = np.arange(len(SHOWN_MODELS))[::-1]
-    for ax, H in zip(axes, sorted(s["horizon"].unique())):
+    for i, (ax, H) in enumerate(zip(axes, sorted(s["horizon"].unique()))):
         g = s[s["horizon"] == H].set_index("model")
         for y, (m, _) in zip(ypos, SHOWN_MODELS):
             if m not in g.index:
@@ -229,7 +233,7 @@ def fig_forecast(study: Path, out: Path) -> None:
         ref = g.loc[REFERENCE, "pr_auc"]
         ax.axvline(ref, color=SLOT[0], lw=1, alpha=0.5)
         ax.axvline(g.loc["climatology", "prevalence"], color=AXIS, lw=1)
-        ax.set_title(f"Within {H} h · prevalence {g.loc['climatology', 'prevalence']:.2f}")
+        _panel(ax, f"({'abc'[i]}) {H} h")
         ax.set_xlim(0, 1)
         ax.grid(axis="y", visible=False)
     axes[0].set_yticks(ypos, names)
@@ -253,7 +257,7 @@ def fig_reliability(study: Path, out: Path) -> None:
     s = pd.read_csv(study / "forecast_scores.csv")
     s = s[(s["subset"] == "all")]
     fig, axes = plt.subplots(1, 3, figsize=(10, 3.4), sharey=True)
-    for ax, H in zip(axes, sorted(rel["horizon"].unique())):
+    for i, (ax, H) in enumerate(zip(axes, sorted(rel["horizon"].unique()))):
         learned = s[(s["horizon"] == H) & s["model"].str.contains("_")
                     & ~s["model"].str.startswith(("controller", "lightgbm_CW"))]
         best = learned.sort_values("pr_auc", ascending=False)["model"].iloc[0]
@@ -263,7 +267,7 @@ def fig_reliability(study: Path, out: Path) -> None:
             g = rel[(rel["horizon"] == H) & (rel["model"] == m)]
             ax.plot(g["p_mean"], g["observed"], color=col, lw=2, marker="o", ms=4,
                     markeredgecolor="white", markeredgewidth=1.5, label=lab)
-        ax.set_title(f"Opening within {H} h")
+        _panel(ax, f"({'abc'[i]}) {H} h")
         ax.set_xlabel("Mean forecast probability")
         ax.set_xlim(0, 1)
         ax.set_ylim(0, 1)
@@ -299,7 +303,6 @@ def fig_watchdog(study: Path, out: Path) -> None:
     ax.set_xlabel("Watchdog wait W after opening (min)")
     ax.set_ylabel("Share of episodes")
     ax.set_ylim(0, 1)
-    ax.set_title("No-response watchdog: detection vs false alarms")
     ax.legend(loc="center right", bbox_to_anchor=(1.0, 0.3), fontsize=8)
     _save(fig, out, "fig6_watchdog")
 
