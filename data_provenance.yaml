@@ -10,7 +10,7 @@ datasets:
   - D_valve.txt
   - D_flowmeter.txt
   date_range: 2022-07-12 to 2022-09-16 (UTC)
-  site: Itaguá, Central Department, Paraguay
+  site: Itauguá, Central Department, Paraguay
   country: Paraguay
   crop: strawberry
   companion_article: Orihuela L., Pacheco E., Bareiro J., Tapia A., Manzano J.M. (2025).
@@ -28,7 +28,8 @@ datasets:
     a hysteresis controller running in the cloud (companion article). The relay records
     commands, not delivered water: see src/label_qc.py for the flow-meter audit.'
 - name: NASA POWER Hourly Meteorological Data
-  source: NASA Langley POWER Project (MERRA-2 reanalysis)
+  source: NASA Langley POWER Project (MERRA-2 reanalysis; ALLSKY_SFC_SW_DWN from CERES
+    satellite estimates)
   url: https://power.larc.nasa.gov/api/temporal/hourly/point
   license: Public domain (NASA Open Data Policy)
   accessed: '2026-11-30'
@@ -41,19 +42,20 @@ datasets:
   coordinates:
     lat: -25.38
     lon: -57.35
-  site: Itaguá, Central Department, Paraguay
+  site: Itauguá, Central Department, Paraguay
   country: Paraguay
   date_range: 2022-07-11 to 2022-09-17 (UTC)
   date_shift_applied: false
   time_standard: UTC
   snapshot: data/raw/nasa_power_hourly_utc_-25.38_-57.35_20220711_20220917.csv
-  notes: Coordinates are those of Itaguá town; the exact field location is not published.
-    The POWER responses for (-25.38, -57.35) and for the earlier Areguá point (-25.31,
-    -57.39) are identical in every parameter over the study window (same MERRA-2 cell).
-    The API is called with time-standard=UTC (the POWER Hourly API otherwise defaults
-    to Local Solar Time). The snapshot CSV holds the API response in native units;
-    its column sums match the live API to 0.001 over 2022-07-12 04:00 to 2022-09-17
-    03:00 UTC.
+  notes: Coordinates are those of Itauguá town; the field location given in the companion
+    article (-25.351, -57.368) lies in the same MERRA-2 (0.5° × 0.625°) and CERES
+    (1°) grid cells. The POWER responses for (-25.38, -57.35) and for the earlier
+    Areguá point (-25.31, -57.39) are identical in every parameter over the study
+    window (same grid cells). The API is called with time-standard=UTC (the POWER
+    Hourly API otherwise defaults to Local Solar Time). The snapshot CSV holds the
+    API response in native units; its column sums match the live API to 0.001 over
+    2022-07-12 04:00 to 2022-09-17 03:00 UTC.
 output_conventions:
   timestamp_column:
     timezone: UTC
@@ -77,10 +79,11 @@ output_conventions:
 assumptions:
 - id: A1
   description: 'Meteorological covariates (including precipitation) are NASA POWER
-    MERRA-2 reanalysis for (-25.38, -57.35) — Itaguá, Central Department, Paraguay
-    — i.e. a gridded regional proxy for the SAME region and the SAME season as the
-    Mendeley sensor deployment, not in-situ measurements at the field. The residual
-    limitation is spatial: MERRA-2 resolves roughly 0.5° × 0.625°, so sub-grid microclimate
+    data for (-25.38, -57.35) — Itauguá, Central Department, Paraguay — from the MERRA-2
+    reanalysis, except ALLSKY_SFC_SW_DWN, which comes from CERES satellite estimates;
+    i.e. a gridded regional proxy for the SAME region and the SAME season as the Mendeley
+    sensor deployment, not in-situ measurements at the field. The residual limitation
+    is spatial: MERRA-2 resolves roughly 0.5° × 0.625° and CERES 1°, so sub-grid microclimate
     (canopy shading, local advection, irrigation-induced humidity) is not represented.
     Earlier revisions of this pipeline requested weather for Karaganda, Kazakhstan
     (49.80, 73.10) — a different continent and the opposite hemisphere''s season.

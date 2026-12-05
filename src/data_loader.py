@@ -7,12 +7,13 @@ This module combines two real, open data sources into a single hourly
 1. **Mendeley Data** — Smart irrigation control system dataset
    (doi:10.17632/cjb4vy4mzj.3): soil moisture, electrovalve relay
    status, cumulative flow-meter readings.  Recorded on a strawberry
-   production farm in Itaguá, Central Department, **Paraguay**
+   production farm in Itauguá, Central Department, **Paraguay**
    (Orihuela et al., 2025, doi:10.1061/JIDEDH.IRENG-10124).
-2. **NASA POWER API** — Hourly reanalysis meteorology for the *same*
-   site (lat −25.38, lon −57.35): T2M, RH2M, WS2M, ALLSKY_SFC_SW_DWN,
-   PRECTOTCORR.  A versioned snapshot of the response is kept under
-   ``data/raw/`` and used by default, so a run needs no network.
+2. **NASA POWER API** — Hourly weather for the *same* site (lat −25.38,
+   lon −57.35): T2M, RH2M, WS2M and PRECTOTCORR from the MERRA-2
+   reanalysis, ALLSKY_SFC_SW_DWN from CERES satellite estimates.  A
+   versioned snapshot of the response is kept under ``data/raw/`` and
+   used by default, so a run needs no network.
 
 Design decisions
 ----------------
@@ -98,7 +99,7 @@ Units
 #: Solar noon in local *solar* time.  Used to derive the expected UTC hour
 #: of peak insolation from the site longitude:
 #: ``peak_utc_hour = (SOLAR_NOON_LOCAL_HOUR - longitude / 15) % 24``.
-#: For Itaguá (57.35 °W) this yields 15.8 UTC.
+#: For Itauguá (57.35 °W) this yields 15.8 UTC.
 SOLAR_NOON_LOCAL_HOUR: float = 12.0
 
 # Validation ranges: (column, min, max, allow_nan)
@@ -709,7 +710,7 @@ def expected_solar_peak_utc_hour(longitude: float) -> float:
     Returns
     -------
     float
-        Expected peak hour in ``[0, 24)`` UTC.  Itaguá (−57.35) → 15.82.
+        Expected peak hour in ``[0, 24)`` UTC.  Itauguá (−57.35) → 15.82.
     """
     return (SOLAR_NOON_LOCAL_HOUR - longitude / 15.0) % 24.0
 
@@ -890,7 +891,10 @@ def generate_provenance(
             },
             {
                 "name": "NASA POWER Hourly Meteorological Data",
-                "source": "NASA Langley POWER Project (MERRA-2 reanalysis)",
+                "source": (
+                    "NASA Langley POWER Project (MERRA-2 reanalysis; "
+                    "ALLSKY_SFC_SW_DWN from CERES satellite estimates)"
+                ),
                 "url": (
                     "https://power.larc.nasa.gov/api/temporal/hourly/point"
                 ),
@@ -908,11 +912,13 @@ def generate_provenance(
                 "time_standard": config.nasa_power.time_standard,
                 "snapshot": config.weather_snapshot_csv,
                 "notes": (
-                    "Coordinates are those of Itaguá town; the exact field "
-                    "location is not published. The POWER responses for "
+                    "Coordinates are those of Itauguá town; the field "
+                    "location given in the companion article (-25.351, "
+                    "-57.368) lies in the same MERRA-2 (0.5° × 0.625°) and "
+                    "CERES (1°) grid cells. The POWER responses for "
                     "(-25.38, -57.35) and for the earlier Areguá point "
                     "(-25.31, -57.39) are identical in every parameter over "
-                    "the study window (same MERRA-2 cell). The API is called "
+                    "the study window (same grid cells). The API is called "
                     "with time-standard=UTC (the POWER Hourly API otherwise "
                     "defaults to Local Solar Time). The snapshot CSV holds "
                     "the API response in native units; its column sums match "
@@ -965,14 +971,17 @@ def generate_provenance(
                 "id": "A1",
                 "description": (
                     "Meteorological covariates (including precipitation) are "
-                    "NASA POWER MERRA-2 reanalysis for "
+                    "NASA POWER data for "
                     f"({config.nasa_power.latitude}, "
                     f"{config.nasa_power.longitude}) — "
-                    f"{config.nasa_power.site_name} — i.e. a gridded "
+                    f"{config.nasa_power.site_name} — from the MERRA-2 "
+                    "reanalysis, except ALLSKY_SFC_SW_DWN, which comes from "
+                    "CERES satellite estimates; i.e. a gridded "
                     "regional proxy for the SAME region and the SAME season "
                     "as the Mendeley sensor deployment, not in-situ "
                     "measurements at the field. The residual limitation is "
-                    "spatial: MERRA-2 resolves roughly 0.5° × 0.625°, so "
+                    "spatial: MERRA-2 resolves roughly 0.5° × 0.625° and "
+                    "CERES 1°, so "
                     "sub-grid microclimate (canopy shading, local advection, "
                     "irrigation-induced humidity) is not represented. "
                     "Earlier revisions of this pipeline requested weather for "

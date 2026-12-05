@@ -30,23 +30,23 @@ class NASAPowerConfig:
 
     The coordinates must match the location of the *sensor* dataset.  The
     Mendeley smart-irrigation dataset (doi:10.17632/cjb4vy4mzj.3) was
-    recorded on a strawberry production farm in **Itaguá**, Central
+    recorded on a strawberry production farm in **Itauguá**, Central
     Department, Paraguay, as stated by the companion article (Orihuela et
     al., J. Irrig. Drain. Eng., 2025, doi:10.1061/JIDEDH.IRENG-10124).
     Earlier revisions of this repository named the neighbouring district
     of Areguá and requested weather at (−25.31, −57.39).  Both points fall
-    in the same MERRA-2 grid cell: the POWER responses for the two
+    in the same MERRA-2 and CERES grid cells: the POWER responses for the two
     coordinate pairs were compared over 2022-07-11 → 2022-09-17 and are
     identical in every parameter, so the correction changes the label,
-    not the data.  The exact field coordinates are not published; the
-    defaults are those of Itaguá town.
+    not the data.  The companion article places the field at 25.351 °S,
+    57.368 °W, in the same cells; the defaults are those of Itauguá town.
 
     Attributes
     ----------
     latitude : float
-        Site latitude (default: Itaguá, Central, PY — 25.38 °S).
+        Site latitude (default: Itauguá, Central, PY — 25.38 °S).
     longitude : float
-        Site longitude (default: Itaguá, Central, PY — 57.35 °W).  The
+        Site longitude (default: Itauguá, Central, PY — 57.35 °W).  The
         site lies **east** of the 60 °W meridian, so local solar noon
         falls before 16:00 UTC (at about 15.8 UTC).
     site_name : str
@@ -74,7 +74,7 @@ class NASAPowerConfig:
 
     latitude: float = -25.38
     longitude: float = -57.35
-    site_name: str = "Itaguá, Central Department, Paraguay"
+    site_name: str = "Itauguá, Central Department, Paraguay"
     country: str = "Paraguay"
     crop: str = "strawberry"
     parameters: list[str] = field(
@@ -130,7 +130,7 @@ class DataLoaderConfig:
         Half-width of the acceptance window used by the post-merge
         diurnal sanity check on ``solar_radiation``.  The expected peak
         hour is local solar noon in UTC, ``12 − longitude / 15``
-        (15.8 UTC for Itaguá, 57.35 °W), derived from the site longitude.
+        (15.8 UTC for Itauguá, 57.35 °W), derived from the site longitude.
         The check therefore validates the *weather* grid's time standard
         only; it cannot detect an error in the sensor clock, which is
         what :mod:`src.time_alignment` is for.

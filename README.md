@@ -3,7 +3,7 @@
 **Set-point identification, onset forecasting and probe-only fault detection on an open drip-irrigation IoT dataset**
 
 A soil-moisture probe, a valve relay and a flow meter logged a drip-irrigated
-strawberry field in Itaguá, Paraguay, from 12 July to 16 September 2022
+strawberry field in Itauguá, Paraguay, from 12 July to 16 September 2022
 ([Mendeley Data, doi:10.17632/cjb4vy4mzj.3](https://data.mendeley.com/datasets/cjb4vy4mzj/3)).
 The valve in that field is switched by an on/off controller reading the probe:
 it opens when the reading falls to a lower set point and closes when it climbs
@@ -69,9 +69,9 @@ still runs, and §9 explains what changed and why its question is superseded.
 | | |
 |:--|:--|
 | Sensor data | Mendeley Data, [doi:10.17632/cjb4vy4mzj.3](https://data.mendeley.com/datasets/cjb4vy4mzj/3), CC BY 4.0: soil moisture about every 20 min (quantised in steps of 0.41), relay state and cumulative flow about every 5 min |
-| Site | Itaguá, Central Department, Paraguay (−25.38, −57.35), strawberry field; the deployment is described by Orihuela et al. (2025), *J. Irrig. Drain. Eng.*, [doi:10.1061/JIDEDH.IRENG-10124](https://doi.org/10.1061/JIDEDH.IRENG-10124) |
+| Site | Itauguá, Central Department, Paraguay (−25.38, −57.35), strawberry field; the deployment is described by Orihuela et al. (2025), *J. Irrig. Drain. Eng.*, [doi:10.1061/JIDEDH.IRENG-10124](https://doi.org/10.1061/JIDEDH.IRENG-10124) |
 | Period | 2022-07-12 → 2022-09-16, UTC |
-| Weather | NASA POWER hourly (MERRA-2) for the site, requested in UTC and frozen as a snapshot in `data/raw/` |
+| Weather | NASA POWER hourly for the site (MERRA-2 reanalysis; irradiance from CERES satellite estimates), requested in UTC and frozen as a snapshot in `data/raw/` |
 
 The study reads each series at its own sampling (`src/sensor_record.py`).
 Logging gaps stay explicit rather than being interpolated, and a decision hour
@@ -345,7 +345,7 @@ the raw logs, its design fails in six places, and version 2 replaces each.
 | Version 1 | What the record shows | Version 2 |
 |:--|:--|:--|
 | Sensor timestamps shifted by +4 h as local time | The record is in UTC (§3) | No shift; two lag scans confirm it |
-| Site at Areguá (−25.31, −57.39) | The deployment is in Itaguá | Itaguá coordinates; same MERRA-2 cell, so the weather values are unchanged |
+| Site at Areguá (−25.31, −57.39) | The deployment is in Itauguá | Itauguá coordinates; same MERRA-2 and CERES cells, so the weather values are unchanged |
 | Relay state as the irrigation label | 71.5 % of commanded hours delivered no water (§4) | Flow-meter audit of every command and every uncommanded delivery |
 | Target: valve open during hour *t* | Mostly persistence; a valve held open by a dry line counts as dozens of correct forecasts | Opening within *H* hours, from closed-valve decision hours |
 | Threshold rule tuned for training F1, learners scored at 0.5 | The rule is the controller itself, and the comparison was not like for like | The identified law as the reference, one in-fold decision layer for every model |

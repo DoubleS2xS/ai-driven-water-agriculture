@@ -252,7 +252,7 @@ class TestLocalizeToUTC:
 
 
 class TestExpectedSolarPeak:
-    def test_itagua_expects_solar_noon_before_16_utc(self) -> None:
+    def test_itaugua_expects_solar_noon_before_16_utc(self) -> None:
         """57.35 °W is EAST of 60 °W, so solar noon precedes 16:00 UTC."""
         assert expected_solar_peak_utc_hour(-57.35) == pytest.approx(15.823, abs=1e-3)
 

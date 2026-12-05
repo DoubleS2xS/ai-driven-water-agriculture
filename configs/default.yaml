@@ -19,7 +19,7 @@ data_loader:
   mendeley_utc_offset_hours: 0.0
   # Half-width (hours) of the acceptance window for the post-merge
   # solar-radiation diurnal check. The expected peak is local solar noon
-  # in UTC, 12 - longitude/15 = 15.8 UTC for Itaguá (57.35°W, i.e. EAST
+  # in UTC, 12 - longitude/15 = 15.8 UTC for Itauguá (57.35°W, i.e. EAST
   # of the 60°W meridian). The check validates the weather time standard
   # only; it cannot see the sensor clock.
   solar_peak_tolerance_hours: 2.0
@@ -27,14 +27,14 @@ data_loader:
   # API when present; set to null to query the API and JSON cache.
   weather_snapshot_csv: data/raw/nasa_power_hourly_utc_-25.38_-57.35_20220711_20220917.csv
   nasa_power:
-    # Itaguá, Central Department, Paraguay — the strawberry production
+    # Itauguá, Central Department, Paraguay — the strawberry production
     # farm named by the companion article (Orihuela et al., 2025,
     # doi:10.1061/JIDEDH.IRENG-10124). The earlier Areguá point
-    # (-25.31, -57.39) lies in the same MERRA-2 cell: both return
+    # (-25.31, -57.39) lies in the same MERRA-2 and CERES cells: both return
     # identical series.
     latitude: -25.38
     longitude: -57.35
-    site_name: "Itaguá, Central Department, Paraguay"
+    site_name: "Itauguá, Central Department, Paraguay"
     country: Paraguay
     crop: strawberry
     parameters:
