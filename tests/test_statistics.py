@@ -18,7 +18,9 @@ from src.statistics import (
     aggregate_runs,
     bootstrap_auc_difference,
     format_p_value,
+    holm_adjust,
     summarize_metric,
+    wilson_interval,
 )
 
 
@@ -318,3 +320,83 @@ class TestFormatPValue:
 
     def test_ordinary_value_printed_plainly(self) -> None:
         assert format_p_value(0.0234, 10_000) == "0.0234"
+
+
+# ── Families of tests ────────────────────────────────────────────────
+
+
+class TestHolmAdjust:
+    def test_matches_hand_computation(self) -> None:
+        # Sorted: 0.005, 0.01, 0.03, 0.04 → 4·0.005, 3·0.01, 2·0.03, 1·0.04,
+        # then the running maximum: 0.02, 0.03, 0.06, 0.06.
+        adjusted = holm_adjust([0.01, 0.04, 0.03, 0.005])
+        np.testing.assert_allclose(adjusted, [0.03, 0.06, 0.06, 0.02])
+
+    def test_never_below_the_raw_value_and_capped_at_one(self) -> None:
+        raw = np.array([0.2, 0.5, 0.01, 0.9, 0.04])
+        adjusted = holm_adjust(raw)
+        assert (adjusted >= raw).all()
+        assert adjusted.max() == 1.0
+
+    def test_keeps_the_order_of_the_raw_values(self) -> None:
+        rng = np.random.default_rng(3)
+        raw = rng.uniform(size=30)
+        adjusted = holm_adjust(raw)
+        order = np.argsort(raw)
+        assert (np.diff(adjusted[order]) >= 0).all()
+
+    def test_single_test_is_unchanged(self) -> None:
+        np.testing.assert_allclose(holm_adjust([0.037]), [0.037])
+
+    def test_is_never_more_conservative_than_bonferroni(self) -> None:
+        raw = np.array([0.001, 0.002, 0.02, 0.3])
+        assert (holm_adjust(raw) <= np.minimum(1.0, raw * len(raw)) + 1e-12).all()
+
+    def test_nan_is_kept_and_not_counted(self) -> None:
+        adjusted = holm_adjust([0.01, np.nan, 0.02])
+        assert np.isnan(adjusted[1])
+        np.testing.assert_allclose(adjusted[[0, 2]], [0.02, 0.02])
+
+    @pytest.mark.parametrize("bad", [-0.1, 1.5])
+    def test_rejects_values_outside_the_unit_interval(self, bad: float) -> None:
+        with pytest.raises(ValueError):
+            holm_adjust([0.1, bad])
+
+
+# ── Binomial intervals ───────────────────────────────────────────────
+
+
+class TestWilsonInterval:
+    @pytest.mark.parametrize("k, n", [(12, 18), (22, 24), (4, 41), (0, 7), (7, 7), (1, 2)])
+    def test_matches_scipy(self, k: int, n: int) -> None:
+        ref = stats.binomtest(k, n).proportion_ci(confidence_level=0.95, method="wilson")
+        low, high = wilson_interval(k, n)
+        assert low == pytest.approx(ref.low, abs=1e-9)
+        assert high == pytest.approx(ref.high, abs=1e-9)
+
+    def test_contains_the_observed_share(self) -> None:
+        for k in range(0, 19):
+            low, high = wilson_interval(k, 18)
+            assert low <= k / 18 <= high
+
+    def test_stays_inside_the_unit_interval(self) -> None:
+        assert wilson_interval(0, 5)[0] == 0.0
+        assert wilson_interval(5, 5)[1] == 1.0
+
+    def test_narrows_with_more_trials(self) -> None:
+        small = wilson_interval(6, 9)
+        large = wilson_interval(60, 90)
+        assert large[1] - large[0] < small[1] - small[0]
+
+    def test_wider_confidence_gives_wider_interval(self) -> None:
+        a = wilson_interval(12, 18, confidence=0.90)
+        b = wilson_interval(12, 18, confidence=0.99)
+        assert b[0] < a[0] and b[1] > a[1]
+
+    def test_no_trials_gives_nan(self) -> None:
+        assert all(np.isnan(wilson_interval(0, 0)))
+
+    @pytest.mark.parametrize("k, n, conf", [(5, 4, 0.95), (-1, 4, 0.95), (1, 4, 1.0)])
+    def test_rejects_invalid_input(self, k: int, n: int, conf: float) -> None:
+        with pytest.raises(ValueError):
+            wilson_interval(k, n, confidence=conf)

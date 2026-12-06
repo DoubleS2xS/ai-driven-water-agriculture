@@ -51,7 +51,8 @@ still runs, and §9 explains what changed and why its question is superseded.
    same in-fold calibration and alarm threshold for every model, the law
    reaches PR-AUC 0.338, 0.641 and 0.782 at 1, 3 and 6 h. The best learned
    model at each lead scores 0.032, 0.076 and 0.038 lower, and at 3 h and 6 h
-   every tree ensemble is significantly worse than the law. Weather adds
+   every tree ensemble scores lower than the law, though only two of those
+   twelve contrasts stay significant after Holm's adjustment. Weather adds
    nothing at any lead, and weather alone scores at climatology. On labels
    shifted in time every model falls to the no-skill level (§6).
 5. **The probe alone catches dry-line faults within about an hour, and most
@@ -229,7 +230,11 @@ it is scored.
 earlier decision hour whose label window closed before the block starts.
 Predictions are pooled across blocks and scored once. Intervals and paired
 differences come from a moving-block bootstrap over the pooled hours, with
-24-hour blocks and 2 000 replicates.
+24-hour blocks and 2 000 replicates. Holm's step-down adjustment then
+controls the family-wise error within each set of contrasts, per metric: the
+27 learned-versus-law contrasts (nine learners at three leads) and the 27
+feature-set contrasts. A bootstrap *p* of 0 enters the adjustment as 2
+divided by the number of valid replicates.
 
 | Lead | Test hours | Openings in window | Climatology | Law, PR-AUC [95 % CI] | Best learned model | PR-AUC | Learned − law [95 % CI] | *p* |
 |:--|--:|--:|--:|:--|:--|--:|:--|--:|
@@ -239,10 +244,14 @@ differences come from a moving-block bootstrap over the pooled hours, with
 
 * **Against the law.** None of the nine learned models scores a higher PR-AUC
   than the law at any of the three leads. At 3 h and 6 h all six
-  tree-ensemble variants score significantly lower (paired bootstrap,
-  *p* ≤ 0.036). The only significant advantage learning shows is calibration
-  at 6 h, where `logistic_MC` has the lower Brier score (−0.032, 95 % CI
-  [−0.058, −0.006]).
+  tree-ensemble variants score lower (paired bootstrap, unadjusted
+  *p* ≤ 0.036). Holm's adjustment over the 27 learned-versus-law contrasts
+  keeps two of these twelve below 0.05 (`lightgbm_M` and `xgboost_MC` at
+  3 h, adjusted *p* = 0.027) and leaves a third at 0.050 (`xgboost_M` at
+  6 h). The only advantage learning shows is calibration at 6 h, where
+  `logistic_MC` has the lower Brier score (−0.032, 95 % CI [−0.058,
+  −0.006]), and it does not survive the same adjustment (adjusted
+  *p* = 0.486).
 * **Weather.** Adding the ten weather features to `MC` changes PR-AUC by
   −0.080 to +0.100 across the three learners and three leads, and none of the
   nine contrasts is significant. Weather and time of day alone score 0.061,
@@ -270,10 +279,11 @@ allow. The comparison uses the excess because the roll spreads the positives
 over the record and so makes the test hours rarer (0.040, 0.121 and 0.242
 against 0.055, 0.162 and 0.324).
 
-Tables: `forecast_scores.csv`, `forecast_paired.csv`, `forecast_per_fold.csv`,
-`forecast_reliability.csv`, `forecast_fits.csv`, `forecast_folds.csv`,
-`forecast_design.json`, `forecast_null.csv`, `forecast_null_summary.csv`,
-and every out-of-fold prediction in `forecast_predictions.csv`. Figures: `figures/fig4_forecast_skill.png`,
+Tables: `forecast_scores.csv`, `forecast_paired.csv`, `forecast_paired_holm.csv`,
+`forecast_per_fold.csv`, `forecast_reliability.csv`, `forecast_fits.csv`,
+`forecast_folds.csv`, `forecast_design.json`, `forecast_null.csv`,
+`forecast_null_summary.csv`, and every out-of-fold prediction in
+`forecast_predictions.csv`. Figures: `figures/fig4_forecast_skill.png`,
 `figures/fig5_reliability.png`.
 
 ---
@@ -288,23 +298,25 @@ reading has not risen two quantisation steps above its value at the opening.
 one opened (60 min until five responses have been seen), so it is learned
 from the probe alone and never from the future; its median is 57 min.
 
-The watchdog detects 12 of the 18 faulty episodes: all 8 no-flow episodes
-that stayed open longer than their wait, and 4 of the 7 such low-flow ones.
-It alarms on 4 of the 41 nominal episodes. The faulty episodes were open for
+The watchdog detects 12 of the 18 faulty episodes (67 %, 95 % Wilson
+interval 44 to 84 %): all 8 no-flow episodes that stayed open longer than
+their wait, and 4 of the 7 such low-flow ones. It alarms on 4 of the 41
+nominal episodes (10 %, 4 to 23 %). The faulty episodes were open for
 307.6 h, of which 287.1 h came after the alarm would have fired, and the
 reading sat at or below the lower set point for 193.4 h of them.
 
 **Uncommanded-wetting detector.** With the valve closed, alarm when the
 reading rises by two steps within 60 min, except in the 90 min after a
 commanded episode closes. Of the 35 uncommanded deliveries, 24 reached the
-probe, and the detector finds 22 of those (91.7 %), carrying 22 587 of the
-25 537 L, with a median of 35 min from the start of flow to the alarm. It
-raises 28 alarms: 18 explained by metered water, 4 by rain and 6 by neither,
-which is 0.09 unexplained alarms per day.
+probe, and the detector finds 22 of those (91.7 %, 95 % Wilson interval 74
+to 98 %), carrying 22 587 of the 25 537 L, with a median of 35 min from the
+start of flow to the alarm. It raises 28 alarms: 18 explained by metered
+water, 4 by rain and 6 by neither, which is 0.09 unexplained alarms per day.
 
 Tables: `departure_watchdog.csv`, `departure_watchdog_curve.csv`,
 `departure_wetting_events.csv`, `departure_wetting_alarms.csv`,
-`departure_summary.json`. Figure: `figures/fig6_watchdog.png`.
+`departure_summary.json`, and `study_statistics.json` with the Wilson
+intervals and the Holm summary. Figure: `figures/fig6_watchdog.png`.
 
 ---
 
@@ -324,12 +336,14 @@ python -m src.study                                       # the study, about 25 
 python -m src.study_figures                               # redraw its figures from the artefacts
 python -m src.evaluate_pipeline --config configs/default.yaml   # version 1 protocol, about 90 s
 python -m src.figures                                     # version 1 figures
-pytest -q                                                 # 550 tests
+pytest -q                                                 # 584 tests
 ```
 
 Flags for `src.study`: `--bootstrap N` (default 2000), `--jobs N` (default
 4), `--null-replicates N` (default 50; 0 skips the negative control, which
-takes most of the run time), `--out DIR`, `--no-figures`. `python -m src.data_loader --config
+takes most of the run time), `--out DIR`, `--no-figures`, `--statistics-only`
+(redo only the last stage, Holm's adjustment and the detector intervals,
+from the files of a finished run). `python -m src.data_loader --config
 configs/default.yaml` rebuilds `data/processed/merged_hourly.csv`, the hourly
 table version 1 reads.
 
@@ -405,12 +419,12 @@ explanations (`shap_*.png`, `shap_instances.json`). Figures:
 │   ├── study.py                  runs the study end to end
 │   ├── study_figures.py          figures from the study artefacts
 │   ├── data_loader.py            sensor and weather loading, UTC merge, diurnal check
-│   ├── statistics.py             intervals and moving-block resampling
+│   ├── statistics.py             intervals, moving-block resampling, Holm's adjustment
 │   ├── export.py                 artefacts and run provenance
 │   └── …                         version 1: features, validation, baselines, tuning,
 │                                 onset, sensitivity, evaluate_pipeline, figures,
 │                                 robustness study, models/
-└── tests/                        550 tests, including a small field simulator
+└── tests/                        584 tests, including a small field simulator
                                   (tests/synthetic.py) with known faults
 ```
 
@@ -423,7 +437,8 @@ explanations (`shap_*.png`, `shap_instances.json`). Figures:
   depend on the live API.
 * `data/outputs/study/study_metadata.json` and `data/outputs/run_metadata.json`
   record the git commit, whether the working tree was dirty, the package
-  versions and the settings of the run.
+  versions and the settings of the run. `study_statistics.json` also records
+  the SHA-256 of the two files it was computed from.
 * `tests/test_readme_consistency.py` pins the numbers in this README to the
   artefacts.
 

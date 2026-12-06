@@ -31,6 +31,8 @@ from typing import List
 import pandas as pd
 import pytest
 
+from src.study import detection_intervals, holm_table
+
 README = Path("README.md")
 OUTPUTS = Path("data/outputs")
 STUDY = OUTPUTS / "study"
@@ -46,6 +48,8 @@ SETS = ("M", "MC", "MCW")
 LEARNED = tuple(f"{f}_{s}" for f in FAMILIES for s in SETS)
 TREES = tuple(m for m in LEARNED if not m.startswith("logistic"))
 LAW = "controller_margin"
+WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve".split())}
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -101,17 +105,24 @@ def _json(path: Path) -> dict:
 @pytest.fixture(scope="module")
 def study() -> SimpleNamespace:
     scores = pd.read_csv(STUDY / "forecast_scores.csv")
+    paired = pd.read_csv(STUDY / "forecast_paired.csv")
+    departures = _json(STUDY / "departure_summary.json")
+    # The adjusted p-values and the intervals are recomputed here from the
+    # files they are made from; tests/test_study_statistics.py checks that
+    # the written copies agree.
     return SimpleNamespace(
         summary=_json(STUDY / "study_summary.json"),
         clock=_json(STUDY / "time_alignment.json"),
         qc=_json(STUDY / "label_qc_summary.json"),
         law=_json(STUDY / "controller_law.json"),
-        departures=_json(STUDY / "departure_summary.json"),
+        departures=departures,
+        intervals=detection_intervals(departures),
         metadata=_json(STUDY / "study_metadata.json"),
         design=_json(STUDY / "forecast_design.json"),
         scores=scores[scores["subset"] == "all"].set_index(["horizon", "model"]),
         steady=scores[scores["subset"] == "steady"].set_index(["horizon", "model"]),
-        paired=pd.read_csv(STUDY / "forecast_paired.csv"),
+        paired=paired,
+        holm=holm_table(paired),
         fits=pd.read_csv(STUDY / "forecast_fits.csv"),
         folds=pd.read_csv(STUDY / "forecast_folds.csv"),
         by_qc=pd.read_csv(STUDY / "controller_departures_by_qc.csv"),
@@ -419,6 +430,13 @@ class TestForecast:
             _check(law, f["reference_pr_auc"], f"law PR-AUC at {H} h")
             _check(gap, -f["best_learned_minus_reference"], f"gap to the law at {H} h")
 
+    def test_holm_in_the_findings(self, text, study) -> None:
+        kept, total = _groups(
+            text, r"every tree ensemble scores lower than the law, though only (\w+) of those "
+                  r"(\w+) contrasts stay significant after Holm's adjustment")
+        trees = self._tree_contrasts(study)
+        assert (WORDS[kept], WORDS[total]) == ((trees["p_holm"] < 0.05).sum(), len(trees))
+
     def test_no_learned_model_beats_the_law(self, study) -> None:
         for H in LEADS:
             law = study.scores.loc[(H, LAW), "pr_auc"]
@@ -427,17 +445,56 @@ class TestForecast:
             assert study.steady.loc[(H, LAW), "pr_auc"] > max(
                 study.steady.loc[(H, m), "pr_auc"] for m in LEARNED), H
 
-    def test_trees_are_significantly_worse_at_three_and_six_hours(self, text, study) -> None:
-        (bound,) = _groups(text, rf"score significantly lower \(paired bootstrap, \*p\* ≤ {N}\)")
+    @staticmethod
+    def _tree_contrasts(study) -> pd.DataFrame:
+        """The twelve tree-vs-law PR-AUC contrasts at 3 and 6 h, Holm-adjusted."""
+        h = study.holm
+        return h[(h["holm_family"] == "learned_vs_law") & (h["metric"] == "pr_auc")
+                 & h["model_a"].isin(TREES) & h["horizon"].isin([3, 6])]
+
+    def test_trees_score_lower_at_three_and_six_hours(self, text, study) -> None:
+        (bound,) = _groups(
+            text, rf"tree-ensemble variants score lower \(paired bootstrap, unadjusted \*p\* ≤ {N}\)")
         vs = study.paired[(study.paired["model_b"] == LAW) & (study.paired["metric"] == "pr_auc")
                           & study.paired["model_a"].isin(TREES) & study.paired["horizon"].isin([3, 6])]
         assert len(vs) == 2 * len(TREES)
         assert (vs["ci_high"] < 0).all() and (vs["p_value"] < 0.05).all()
         _check(bound, float(vs["p_value"].max()), "largest p of the tree-vs-law contrasts")
 
+    def test_holm_families(self, text, study) -> None:
+        law_n, fs_n = _groups(
+            text, rf"the {K} learned-versus-law contrasts \(nine learners at three leads\) and "
+                  rf"the {K} feature-set contrasts")
+        sizes = study.holm.groupby(["holm_family", "metric"]).size()
+        assert set(sizes.loc["learned_vs_law"]) == {_value(law_n)} == {len(LEARNED) * len(LEADS)}
+        assert set(sizes.loc["feature_set"]) == {_value(fs_n)}
+
+    def test_holm_keeps_two_tree_contrasts(self, text, study) -> None:
+        (size, kept, total, first, second, lead, p_kept, p_third, third,
+         third_lead) = _groups(
+            text, rf"Holm's adjustment over the {K} learned-versus-law contrasts keeps (\w+) of "
+                  rf"these (\w+) below 0\.05 \(`(\w+)` and `(\w+)` at {K} h, adjusted \*p\* = "
+                  rf"{N}\) and leaves a third at {N} \(`(\w+)` at {K} h\)")
+        h = study.holm
+        law = h[(h["holm_family"] == "learned_vs_law") & (h["metric"] == "pr_auc")]
+        assert _value(size) == len(law)
+        trees = self._tree_contrasts(study).sort_values(["p_holm", "model_a"])
+        held = trees[trees["p_holm"] < 0.05]
+        assert (WORDS[kept], WORDS[total]) == (len(held), len(trees)) == (2, 12)
+        assert (law["p_holm"] < 0.05).sum() == len(held), "another learner survives Holm"
+        assert set(held["model_a"]) == {first, second}
+        assert set(held["horizon"]) == {_value(lead)}
+        for p in held["p_holm"]:
+            _check(p_kept, p, "Holm-adjusted p of a surviving contrast")
+        nxt = trees.iloc[len(held)]
+        assert (nxt["model_a"], nxt["horizon"]) == (third, _value(third_lead))
+        assert nxt["p_holm"] >= 0.05
+        _check(p_third, nxt["p_holm"], "Holm-adjusted p of the third contrast")
+
     def test_the_only_learned_advantage_is_calibration_at_six_hours(self, text, study) -> None:
-        diff, lo, hi = _groups(
-            text, rf"`logistic_MC` has the lower Brier score \({N}, 95 % CI \[{N}, {N}\]\)")
+        diff, lo, hi, p_adj = _groups(
+            text, rf"`logistic_MC` has the lower Brier score \({N}, 95 % CI \[{N}, {N}\]\), and "
+                  rf"it does not survive the same adjustment \(adjusted \*p\* = {N}\)")
         vs = study.paired[(study.paired["model_b"] == LAW) & study.paired["model_a"].isin(LEARNED)]
         better_pr = vs[(vs["metric"] == "pr_auc") & (vs["ci_low"] > 0)]
         better_brier = vs[(vs["metric"] == "brier") & (vs["ci_high"] < 0)]
@@ -447,6 +504,11 @@ class TestForecast:
         _check(diff, row["diff"], "Brier difference")
         _check(lo, row["ci_low"], "Brier CI low")
         _check(hi, row["ci_high"], "Brier CI high")
+        h = study.holm
+        p_holm = h.loc[(h["holm_family"] == "learned_vs_law") & (h["metric"] == "brier")
+                       & (h["horizon"] == 6) & (h["model_a"] == "logistic_MC"), "p_holm"].item()
+        assert p_holm >= 0.05
+        _check(p_adj, p_holm, "Holm-adjusted p of the Brier advantage")
 
     def test_weather_contrasts(self, text, study) -> None:
         lo, hi = _groups(text, rf"changes PR-AUC by {N} to {N} across the three learners")
@@ -530,15 +592,25 @@ class TestDepartures:
         assert _value(default) == cfg["default_wait_min"]
         assert {"five": 5}.get(history) == cfg["min_history"]
         _check(median, w["median_wait_min"], "median wait")
-        det, n, dry, low, low_n, fa, nom = _groups(
-            text, rf"detects {K} of the {K} faulty episodes: all {K} no-flow episodes that stayed "
-                  rf"open longer than their wait, and {K} of the {K} such low-flow ones\. It alarms "
-                  rf"on {K} of the {K} nominal episodes")
+        (det, n, share, lo, hi, dry, low, low_n, fa, nom, fa_share, fa_lo,
+         fa_hi) = _groups(
+            text, rf"detects {K} of the {K} faulty episodes \({N} %, 95 % Wilson interval {N} to "
+                  rf"{N} %\): all {K} no-flow episodes that stayed open longer than their wait, "
+                  rf"and {K} of the {K} such low-flow ones\. It alarms on {K} of the {K} nominal "
+                  rf"episodes \({N} %, {N} to {N} %\)")
         c = w["by_class"]
         assert (_value(det), _value(n)) == (w["detected"], w["n_faults"])
         assert _value(dry) == c["no_flow"]["alarms"] == c["no_flow"]["eligible"]
         assert (_value(low), _value(low_n)) == (c["low_flow"]["alarms"], c["low_flow"]["eligible"])
         assert (_value(fa), _value(nom)) == (w["false_alarms"], w["n_nominal"])
+        for (s, l, u), key, (k, m) in (
+                ((share, lo, hi), "watchdog_faults_detected", (det, n)),
+                ((fa_share, fa_lo, fa_hi), "watchdog_alarms_on_nominal", (fa, nom))):
+            ci = study.intervals[key]
+            assert (ci["successes"], ci["n"]) == (_value(k), _value(m)), key
+            _pct(s, ci["share"], key)
+            _pct(l, ci["ci_low"], f"{key} interval low")
+            _pct(u, ci["ci_high"], f"{key} interval high")
         hours, after, below = _groups(
             text, rf"were open for {N} h, of which {N} h came after the alarm would have fired, "
                   rf"and the reading sat at or below the lower set point for {N} h")
@@ -562,14 +634,19 @@ class TestDepartures:
             text, rf"rises by two steps within {K} min, except in the {K} min after a commanded")
         assert _value(window) == cfg["wetting_window_min"] and cfg["wetting_steps"] == 2
         assert _value(guard) == cfg["guard_after_close_min"]
-        (n, resp, det, recall, l_det, l_tot, minutes) = _groups(
+        (n, resp, det, recall, r_lo, r_hi, l_det, l_tot, minutes) = _groups(
             text, rf"Of the {K} uncommanded deliveries, {K} reached the probe, and the detector "
-                  rf"finds {K} of those \({N} %\), carrying {K} of the {K} L, with a median of "
-                  rf"{K} min")
+                  rf"finds {K} of those \({N} %, 95 % Wilson interval {N} to {N} %\), carrying "
+                  rf"{K} of the {K} L, with a median of {K} min")
         assert (_value(n), _value(resp), _value(det)) == (
             wt["n_uncommanded_events"], wt["n_with_moisture_response"], wt["detected_responding"])
         assert wt["detected_all"] == wt["detected_responding"]
         _pct(recall, wt["recall_responding"], "wetting recall")
+        ci = study.intervals["wetting_detected_of_responding"]
+        assert (ci["successes"], ci["n"]) == (wt["detected_responding"],
+                                             wt["n_with_moisture_response"])
+        _pct(r_lo, ci["ci_low"], "wetting recall interval low")
+        _pct(r_hi, ci["ci_high"], "wetting recall interval high")
         _check(l_det, wt["litres_detected"], "litres detected")
         _check(l_tot, wt["litres_total"], "uncommanded litres")
         _check(minutes, wt["median_minutes_to_alarm"], "minutes to alarm")

@@ -404,3 +404,59 @@ def format_p_value(p: float, n_iterations: int) -> str:
     if p < floor:
         return f"< {floor:.0e}"
     return f"{p:.4f}"
+
+
+# ======================================================================
+# Families of tests and binomial intervals
+# ======================================================================
+
+def holm_adjust(p_values: Sequence[float]) -> np.ndarray:
+    """Holm's step-down adjustment of one family of p-values (Holm, 1979).
+
+    It controls the family-wise error rate without assuming that the tests
+    are independent, which the paired contrasts of this study are not: they
+    share the law, the test hours and the bootstrap replicates.
+
+    The *i*-th smallest of *m* p-values is multiplied by ``m − i`` (counting
+    from zero), a running maximum keeps the adjusted values in the order of
+    the raw ones, and the result is capped at 1. NaNs stay NaN and do not
+    count towards *m*.
+    """
+    p = np.asarray(p_values, dtype=float)
+    adjusted = np.full(p.shape, np.nan)
+    finite = ~np.isnan(p)
+    if not finite.any():
+        return adjusted
+    if ((p[finite] < 0) | (p[finite] > 1)).any():
+        raise ValueError("p-values must lie in [0, 1]")
+    idx = np.flatnonzero(finite)
+    order = idx[np.argsort(p[idx], kind="mergesort")]
+    m = len(order)
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, (m - rank) * p[i])
+        adjusted[i] = min(1.0, running)
+    return adjusted
+
+
+def wilson_interval(
+    successes: int, n: int, confidence: float = DEFAULT_CONFIDENCE,
+) -> tuple[float, float]:
+    """Wilson score interval for a binomial proportion (Wilson, 1927).
+
+    Unlike the normal-approximation interval, it stays inside [0, 1] and
+    keeps close to its nominal coverage at the small counts of this record,
+    such as 12 detections among 18 faulty episodes.
+    """
+    if not 0 < confidence < 1:
+        raise ValueError(f"confidence must be in (0, 1), got {confidence}")
+    if n <= 0:
+        return (float("nan"), float("nan"))
+    if not 0 <= successes <= n:
+        raise ValueError(f"successes must lie in [0, {n}], got {successes}")
+    z = float(stats.norm.ppf(0.5 + confidence / 2))
+    share = successes / n
+    denom = 1.0 + z * z / n
+    centre = (share + z * z / (2 * n)) / denom
+    half = z * np.sqrt(share * (1 - share) / n + z * z / (4 * n * n)) / denom
+    return (float(max(0.0, centre - half)), float(min(1.0, centre + half)))

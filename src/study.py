@@ -16,6 +16,9 @@ Stages, each writing to ``data/outputs/study/``:
    negative control on labels shifted in time (:mod:`src.forecast`).
 5. **Departures** — the no-response watchdog and the uncommanded-wetting
    detector, scored against the flow meter (:mod:`src.departure`).
+6. **Statistics** — Holm's adjustment of the paired contrasts and Wilson
+   intervals for the detection rates, from the files the stages above wrote
+   (``--statistics-only`` redoes just this stage).
 
 ``study_summary.json`` collects the headline numbers that the README
 quotes; ``tests/test_readme_consistency.py`` pins them.
@@ -24,6 +27,7 @@ quotes; ``tests/test_readme_consistency.py`` pins them.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import time
@@ -60,6 +64,7 @@ from src.departure import (
     wetting_alarms,
 )
 from src.export import git_provenance, package_versions
+from src.statistics import holm_adjust, wilson_interval
 from src.forecast import (
     REFERENCE,
     ForecastConfig,
@@ -366,6 +371,121 @@ def stage_departures(record, eps, ev, rain, law_low: float, out: Path) -> Dict[s
     return summary
 
 
+#: The learners of the benchmark. The law's extrapolation, climatology and
+#: the weather-only control (``lightgbm_CW``) are references, not candidates.
+LEARNERS = ("logistic", "lightgbm", "xgboost")
+WEATHER_CONTROL = "lightgbm_CW"
+
+#: Significance level after adjustment.
+ALPHA = 0.05
+
+
+def _is_learned(model: str) -> bool:
+    return model.split("_")[0] in LEARNERS and model != WEATHER_CONTROL
+
+
+def holm_table(paired: pd.DataFrame) -> pd.DataFrame:
+    """Holm-adjusted p-values for the two families of paired contrasts.
+
+    Each family is taken per metric across the three leads:
+
+    ``learned_vs_law``
+        the nine learned models against the law (27 contrasts);
+    ``feature_set``
+        the feature-set contrasts within each learner (27 contrasts).
+
+    A bootstrap share of zero is first raised to the bootstrap's resolution,
+    ``2 / n_valid`` for a two-sided p, so that no contrast enters the
+    adjustment with p = 0.
+    """
+    masks = {
+        "learned_vs_law": (paired["family"] == "vs_reference")
+        & (paired["model_b"] == REFERENCE) & paired["model_a"].map(_is_learned),
+        "feature_set": paired["family"] == "feature_set",
+    }
+    parts = []
+    for family, mask in masks.items():
+        for metric, g in paired[mask].groupby("metric", sort=False):
+            g = g.copy()
+            g["holm_family"] = family
+            g["p_bounded"] = np.maximum(g["p_value"].to_numpy(dtype=float),
+                                        2.0 / g["n_valid"].to_numpy(dtype=float))
+            # Rounded so that a product such as 25 × 0.002 compares as 0.05.
+            g["p_holm"] = np.round(holm_adjust(g["p_bounded"].to_numpy()), 10)
+            g["family_size"] = len(g)
+            parts.append(g)
+    cols = ["holm_family", "metric", "horizon", "model_a", "model_b", "diff", "ci_low",
+            "ci_high", "p_value", "p_bounded", "p_holm", "family_size"]
+    return pd.concat(parts, ignore_index=True)[cols]
+
+
+def detection_intervals(departures: Dict[str, Any],
+                        confidence: float = 0.95) -> Dict[str, Any]:
+    """Wilson intervals for the detection and alarm rates of both detectors."""
+    wd, wt = departures["watchdog"], departures["wetting"]
+
+    def entry(k: int, n: int) -> Dict[str, Any]:
+        low, high = wilson_interval(int(k), int(n), confidence)
+        return {"successes": int(k), "n": int(n), "share": k / n,
+                "ci_low": low, "ci_high": high}
+
+    return {
+        "method": "Wilson score interval",
+        "confidence": confidence,
+        "watchdog_faults_detected": entry(wd["detected"], wd["n_faults"]),
+        "watchdog_eligible_faults_detected": entry(
+            wd["detected"], wd["n_faults_open_longer_than_wait"]),
+        "watchdog_alarms_on_nominal": entry(wd["false_alarms"], wd["n_nominal"]),
+        "wetting_detected_of_responding": entry(
+            wt["detected_responding"], wt["n_with_moisture_response"]),
+        "wetting_detected_of_all": entry(wt["detected_all"], wt["n_uncommanded_events"]),
+    }
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def stage_statistics(out: Path) -> Dict[str, Any]:
+    """Adjust the paired contrasts for multiplicity and bound the detection rates.
+
+    The stage reads only what the forecast and departure stages wrote, so it
+    also runs on its own on a finished study (``--statistics-only``) and
+    records the hashes of the files it read.
+    """
+    paired_path, dep_path = out / "forecast_paired.csv", out / "departure_summary.json"
+    holm = holm_table(pd.read_csv(paired_path))
+    write_csv(holm, out / "forecast_paired_holm.csv")
+    departures = json.loads(dep_path.read_text(encoding="utf-8"))
+
+    def family_summary(family: str, metric: str) -> Dict[str, Any]:
+        g = holm[(holm["holm_family"] == family) & (holm["metric"] == metric)]
+        kept = g[g["p_holm"] < ALPHA].sort_values(["p_holm", "horizon", "model_a"])
+        return {
+            "family_size": int(len(g)),
+            "significant_unadjusted": int((g["p_value"] < ALPHA).sum()),
+            "significant_adjusted": int(len(kept)),
+            "smallest_p_holm": float(g["p_holm"].min()),
+            "significant_adjusted_contrasts": kept[
+                ["horizon", "model_a", "model_b", "diff", "p_value", "p_holm"]
+            ].to_dict(orient="records"),
+        }
+
+    result = {
+        "holm": {
+            "alpha": ALPHA,
+            "families": {f"{family}_{metric}": family_summary(family, metric)
+                         for family in ("learned_vs_law", "feature_set")
+                         for metric in ("pr_auc", "brier")},
+        },
+        "detection_intervals": detection_intervals(departures),
+        "inputs": {paired_path.name: _sha256(paired_path), dep_path.name: _sha256(dep_path)},
+        "git": git_provenance(),
+    }
+    write_json(result, out / "study_statistics.json")
+    return result
+
+
 # ======================================================================
 # Runner
 # ======================================================================
@@ -395,6 +515,7 @@ def run_study(out: Path = OUT_DIR, n_bootstrap: int = 2000, n_jobs: int = 4,
                null_replicates)
     dep = timed("departures", stage_departures, record, eps, ev, rain,
                 law["law_steady"]["low"], out)
+    timed("statistics", stage_statistics, out)
 
     summary = {
         "clock": clock,
@@ -450,10 +571,16 @@ def main() -> None:
     parser.add_argument("--null-replicates", type=int, default=50,
                         help="re-runs of the forecast benchmark on time-shifted labels (0 skips them)")
     parser.add_argument("--no-figures", action="store_true")
+    parser.add_argument("--statistics-only", action="store_true",
+                        help="only redo the Holm adjustment and the detector intervals "
+                             "from the artefacts already in --out")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)-8s  %(name)s — %(message)s")
     warnings.filterwarnings("ignore")
     out = Path(args.out)
+    if args.statistics_only:
+        stage_statistics(out)
+        return
     run_study(out, args.bootstrap, args.jobs, args.null_replicates)
     if not args.no_figures:
         from src.study_figures import make_all
