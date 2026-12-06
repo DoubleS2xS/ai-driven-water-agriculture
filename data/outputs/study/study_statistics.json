@@ -1,0 +1,101 @@
+{
+  "holm": {
+    "alpha": 0.05,
+    "families": {
+      "learned_vs_law_pr_auc": {
+        "family_size": 27,
+        "significant_unadjusted": 12,
+        "significant_adjusted": 2,
+        "smallest_p_holm": 0.027,
+        "significant_adjusted_contrasts": [
+          {
+            "horizon": 3,
+            "model_a": "lightgbm_M",
+            "model_b": "controller_margin",
+            "diff": -0.180023,
+            "p_value": 0.001,
+            "p_holm": 0.027
+          },
+          {
+            "horizon": 3,
+            "model_a": "xgboost_MC",
+            "model_b": "controller_margin",
+            "diff": -0.292909,
+            "p_value": 0.0,
+            "p_holm": 0.027
+          }
+        ]
+      },
+      "learned_vs_law_brier": {
+        "family_size": 27,
+        "significant_unadjusted": 1,
+        "significant_adjusted": 0,
+        "smallest_p_holm": 0.486,
+        "significant_adjusted_contrasts": []
+      },
+      "feature_set_pr_auc": {
+        "family_size": 27,
+        "significant_unadjusted": 2,
+        "significant_adjusted": 0,
+        "smallest_p_holm": 0.108,
+        "significant_adjusted_contrasts": []
+      },
+      "feature_set_brier": {
+        "family_size": 27,
+        "significant_unadjusted": 3,
+        "significant_adjusted": 0,
+        "smallest_p_holm": 0.162,
+        "significant_adjusted_contrasts": []
+      }
+    }
+  },
+  "detection_intervals": {
+    "method": "Wilson score interval",
+    "confidence": 0.95,
+    "watchdog_faults_detected": {
+      "successes": 12,
+      "n": 18,
+      "share": 0.6666666666666666,
+      "ci_low": 0.43749467295945105,
+      "ci_high": 0.837212252491663
+    },
+    "watchdog_eligible_faults_detected": {
+      "successes": 12,
+      "n": 15,
+      "share": 0.8,
+      "ci_low": 0.5481455128483065,
+      "ci_high": 0.9295245065301844
+    },
+    "watchdog_alarms_on_nominal": {
+      "successes": 4,
+      "n": 41,
+      "share": 0.0975609756097561,
+      "ci_low": 0.03859708489808934,
+      "ci_high": 0.22547681305523387
+    },
+    "wetting_detected_of_responding": {
+      "successes": 22,
+      "n": 24,
+      "share": 0.9166666666666666,
+      "ci_low": 0.741511978067893,
+      "ci_high": 0.9768411847029567
+    },
+    "wetting_detected_of_all": {
+      "successes": 22,
+      "n": 35,
+      "share": 0.6285714285714286,
+      "ci_low": 0.4633693684359532,
+      "ci_high": 0.7683418049663429
+    }
+  },
+  "inputs": {
+    "forecast_paired.csv": "e3a8f5f6f5535ce516a69d666f99261e23d85081366524ebc68457533569cdaf",
+    "departure_summary.json": "9eb2a2f1f8e4740d95d75889195f6911155916aa5643f7ac5524a7a288e7254b"
+  },
+  "git": {
+    "commit": "037e61976a182de0cf5ffa4d9806a457396801cb",
+    "branch": "v2-controller-study",
+    "dirty": false,
+    "untracked_files": 0
+  }
+}
