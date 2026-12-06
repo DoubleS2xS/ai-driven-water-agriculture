@@ -44,12 +44,12 @@ def _style() -> None:
         "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.8, "grid.linestyle": "-",
         "axes.axisbelow": True, "legend.frameon": False, "figure.dpi": 100,
         "savefig.dpi": 300, "savefig.bbox": "tight", "axes.titlesize": 10,
-        "axes.titleweight": "semibold", "axes.titlelocation": "left",
+        "axes.titleweight": "normal", "axes.titlelocation": "left",
     })
 
 
 def _panel(ax, label: str) -> None:
-    ax.set_title(label, loc="left", fontsize=9, fontweight="semibold", color=INK)
+    ax.set_title(label, loc="left", fontsize=9, fontweight="normal", color=INK)
 
 
 def _save(fig, out: Path, name: str) -> None:
