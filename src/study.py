@@ -453,6 +453,9 @@ def stage_statistics(out: Path) -> Dict[str, Any]:
     also runs on its own on a finished study (``--statistics-only``) and
     records the hashes of the files it read.
     """
+    # Provenance first, so the files this stage writes are not counted as
+    # untracked on a first run.
+    provenance = git_provenance()
     paired_path, dep_path = out / "forecast_paired.csv", out / "departure_summary.json"
     holm = holm_table(pd.read_csv(paired_path))
     write_csv(holm, out / "forecast_paired_holm.csv")
@@ -480,7 +483,7 @@ def stage_statistics(out: Path) -> Dict[str, Any]:
         },
         "detection_intervals": detection_intervals(departures),
         "inputs": {paired_path.name: _sha256(paired_path), dep_path.name: _sha256(dep_path)},
-        "git": git_provenance(),
+        "git": provenance,
     }
     write_json(result, out / "study_statistics.json")
     return result
