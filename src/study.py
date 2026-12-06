@@ -443,7 +443,12 @@ def detection_intervals(departures: Dict[str, Any],
 
 
 def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    """SHA-256 of a text artefact, with CRLF line ends read as LF.
+
+    ``.gitattributes`` normalises text files, so a Windows checkout of the
+    same commit may hold CRLF copies; both must hash alike.
+    """
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def stage_statistics(out: Path) -> Dict[str, Any]:

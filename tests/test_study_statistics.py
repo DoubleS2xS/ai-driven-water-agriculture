@@ -17,7 +17,7 @@ import pytest
 
 from src.forecast import REFERENCE
 from src.statistics import holm_adjust, wilson_interval
-from src.study import detection_intervals, holm_table
+from src.study import _sha256, detection_intervals, holm_table
 
 STUDY = Path("data/outputs/study")
 
@@ -71,6 +71,14 @@ class TestHolmTable:
         assert (fs["family_size"] == 2).all()
 
 
+class TestInputHash:
+    def test_line_ends_do_not_change_the_hash(self, tmp_path) -> None:
+        lf, crlf = tmp_path / "lf.csv", tmp_path / "crlf.csv"
+        lf.write_bytes(b"a,b\n1,2\n")
+        crlf.write_bytes(b"a,b\r\n1,2\r\n")
+        assert _sha256(lf) == _sha256(crlf)
+
+
 class TestDetectionIntervals:
     SUMMARY = {
         "watchdog": {"n_faults": 18, "n_faults_open_longer_than_wait": 15, "detected": 12,
@@ -104,7 +112,8 @@ class TestArtefacts:
 
     def test_inputs_are_the_files_now_on_disk(self, stats) -> None:
         for name, digest in stats["inputs"].items():
-            assert hashlib.sha256((STUDY / name).read_bytes()).hexdigest() == digest, name
+            content = (STUDY / name).read_bytes().replace(b"\r\n", b"\n")
+            assert hashlib.sha256(content).hexdigest() == digest, name
 
     def test_holm_table_reproduces_from_the_paired_contrasts(self) -> None:
         expected = holm_table(pd.read_csv(STUDY / "forecast_paired.csv"))
